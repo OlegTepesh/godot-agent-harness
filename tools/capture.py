@@ -10,25 +10,94 @@ spaced frames plus the frames the scenario marked (HarnessScenario.mark), builds
 (4 columns of 320x180, tools/contact_sheet.py) and deletes the rest of the sequence.
 The main agent reads only the printed path and summary; the sheet goes to the visual-reviewer
 subagent. Keeps the last 20 captures.
+
+Two Movie Maker traps are handled here:
+- The file size comes from the project settings, not from the window: viewport_width/height, or
+  window_width/height_override unless the stretch mode is "viewport". A window of another size is
+  center-cropped and stretched to it. So for the run a temporary <godot_dir>/override.cfg sets
+  that size to --resolution; the project's own override.cfg is kept and restored, and a section
+  left by a killed run is removed on the next one.
+- macOS does not draw a window covered by other windows, and Movie Maker keeps writing the last
+  drawn frame. The window is opened always on top, and runs of identical frames are reported.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from PIL import Image
+
 import godot
-from common import ARTIFACTS, LOAD_SCENARIO, TOOLS, read_json, rel, write_json
+from common import ARTIFACTS, GAME, LOAD_SCENARIO, TOOLS, read_json, rel, write_json
 
 CAPTURES = ARTIFACTS / "capture"
 KEEP = 20
 SKIP_FIRST = 3  # the first frames are rendered before the scenario has built its world
 MAX_FRAMES = 16
 _MARK = re.compile(r"^HARNESS MARK frame=(\d+) label=(.*)$", re.M)
+OVERRIDE = GAME / "override.cfg"
+_OVERRIDE_START = "; tools/capture.py: start"
+_OVERRIDE_END = "; tools/capture.py: end"
+_OVERRIDE_SECTION = re.compile(rf"{re.escape(_OVERRIDE_START)}.*?{re.escape(_OVERRIDE_END)}\n?", re.S)
+
+
+def resolution(text: str) -> tuple[int, int]:
+    match = re.fullmatch(r"([1-9]\d*)x([1-9]\d*)", text)
+    if not match:
+        raise argparse.ArgumentTypeError(f"нужно ШИРИНАxВЫСОТА, например 1280x720, а не {text!r}")
+    return int(match.group(1)), int(match.group(2))
+
+
+def stretch_mode(project: Path = GAME / "project.godot") -> str:
+    section = ""
+    for line in project.read_text(encoding="utf-8").splitlines():
+        if line.startswith("["):
+            section = line.strip()
+        elif section == "[display]" and line.startswith("window/stretch/mode="):
+            return line.split("=", 1)[1].strip().strip('"')
+    return "disabled"
+
+
+@contextmanager
+def movie_size(width: int, height: int) -> Iterator[None]:
+    """Temporary override.cfg that makes Movie Maker write width x height (see the module docstring)."""
+    keys = ("viewport_width", "viewport_height") if stretch_mode() == "viewport" else \
+        ("window_width_override", "window_height_override")
+    own = _OVERRIDE_SECTION.sub("", OVERRIDE.read_text(encoding="utf-8")) if OVERRIDE.exists() else ""
+    section = (f"{_OVERRIDE_START} (temporary, removed after the capture)\n[display]\n"
+               f"window/size/{keys[0]}={width}\nwindow/size/{keys[1]}={height}\n{_OVERRIDE_END}\n")
+    OVERRIDE.write_text(own + ("\n" if own and not own.endswith("\n") else "") + section, encoding="utf-8")
+    previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that finally restores the file
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        if own.strip():
+            OVERRIDE.write_text(own, encoding="utf-8")
+        else:
+            OVERRIDE.unlink(missing_ok=True)
+
+
+def frozen_runs(frames: list[Path], min_run: int) -> list[tuple[int, int]]:
+    """(first, last) of each run of at least min_run identical frames, the first frames skipped."""
+    digests = [hashlib.md5(frame.read_bytes()).digest() for frame in frames]
+    runs: list[tuple[int, int]] = []
+    start = SKIP_FIRST
+    for index in range(SKIP_FIRST + 1, len(digests) + 1):
+        if index == len(digests) or digests[index] != digests[start]:
+            if index - start >= min_run:
+                runs.append((start, index - 1))
+            start = index
+    return runs
 
 
 def pick_frames(total: int, count: int, marks: list[tuple[int, str]]) -> list[tuple[int, str]]:
@@ -50,7 +119,7 @@ def main() -> int:
     parser.add_argument("--seconds", type=float, default=6.0)
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--count", type=int, default=8, help="evenly spaced frames on the sheet")
-    parser.add_argument("--resolution", default="1280x720")
+    parser.add_argument("--resolution", type=resolution, default="1280x720", help="window and frame size")
     parser.add_argument("extra", nargs=argparse.REMAINDER, help="scenario flags after --")
     args = parser.parse_args()
     extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
@@ -59,11 +128,13 @@ def main() -> int:
     frames_dir = run_dir / "frames"
     frames_dir.mkdir(parents=True)
     state_path = run_dir / "state.json"
-    godot_args = ["--resolution", args.resolution, "--write-movie", str(frames_dir / "frame.png"),
-                  "--fixed-fps", str(args.fps), "--",
+    width, height = args.resolution
+    godot_args = ["--resolution", f"{width}x{height}", "--always-on-top",
+                  "--write-movie", str(frames_dir / "frame.png"), "--fixed-fps", str(args.fps), "--",
                   f"--scenario={args.scenario}", f"--seed={args.seed}", f"--seconds={args.seconds}",
                   f"--state-out={state_path}", *extra]
-    result = godot.run(godot_args, "capture", args.seconds * 20 + 60, headless=False, marker="HARNESS RESULT:")
+    with movie_size(width, height):
+        result = godot.run(godot_args, "capture", args.seconds * 20 + 60, headless=False, marker="HARNESS RESULT:")
     frames = sorted(frames_dir.glob("*.png"))
     if not result.ok or not frames:
         print(result.summary())
@@ -71,6 +142,9 @@ def main() -> int:
             print("  кадров нет: Movie Maker ничего не записал")
         return 3
 
+    with Image.open(frames[0]) as first:
+        frame_size = first.size
+    frozen = frozen_runs(frames, max(3, args.fps // 2))
     marks = [(int(f), label) for f, label in _MARK.findall(result.output)]
     sheet_src = run_dir / "picked"
     sheet_src.mkdir()
@@ -87,7 +161,8 @@ def main() -> int:
     state = read_json(state_path, {})
     verdict = "PASS" if "HARNESS RESULT: PASS" in result.output else "FAIL"
     summary = {
-        "scenario": args.scenario, "seed": args.seed, "frames_total": len(frames),
+        "scenario": args.scenario, "seed": args.seed, "frames_total": len(frames), "frame_size": list(frame_size),
+        "frozen": [list(run) for run in frozen],
         "sheet": rel(sheet), "picked": sorted(p.name for p in sheet_src.iterdir()),
         "harness": verdict, "state": {k: v for k, v in state.items() if k != "failures"},
         "failures": state.get("failures", []),
@@ -95,6 +170,12 @@ def main() -> int:
     write_json(run_dir / "summary.json", summary)
     print(f"capture {args.scenario} seed={args.seed}: {len(frames)} кадров, на листе {len(summary['picked'])}, "
           f"харнесс {verdict}")
+    if frame_size != (width, height):
+        print(f"  ВНИМАНИЕ: кадры {frame_size[0]}x{frame_size[1]}, а заказано {width}x{height}: "
+              f"Movie Maker не взял размер из {rel(OVERRIDE)}")
+    for first, last in frozen:
+        print(f"  ВНИМАНИЕ: кадры {first}…{last} одинаковые ({last - first + 1} подряд). Если сцена в это время "
+              "должна двигаться, окно не рисовалось (другой рабочий стол, сон экрана) — сними заново")
     print(f"  лист: {rel(sheet)}")
     print(f"  сводка: {rel(run_dir / 'summary.json')}")
     print("  Картинку смотрит субагент visual-reviewer, не основной агент.")
