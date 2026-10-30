@@ -26,7 +26,9 @@ TEMPLATE = Path(__file__).resolve().parent
 TEMPLATE_GODOT = "game"
 START = "<!-- godot-harness:start"
 END = "<!-- godot-harness:end -->"
-SKIP = shutil.ignore_patterns(".git", ".godot", "artifacts", "versions", ".venv", "__pycache__", "*.pyc", ".DS_Store")
+# "baselines" are measurements of a concrete project (digests, test counts, perf); the template's own stay home.
+SKIP = shutil.ignore_patterns(".git", ".godot", "artifacts", "versions", ".venv", "__pycache__", "*.pyc", ".DS_Store",
+                              "baselines")
 
 # Harness-owned: overwritten on install/upgrade. Paths under TEMPLATE_GODOT are remapped to godot_dir.
 HARNESS_OWNED = (
@@ -186,7 +188,7 @@ def cmd_new(args: argparse.Namespace) -> int:
         print(f"{target} не пуста. Для существующего проекта: python3 harness.py install {target}")
         return 1
     shutil.copytree(TEMPLATE, target, ignore=shutil.ignore_patterns(
-        ".git", ".godot", "artifacts", "versions", ".venv", "__pycache__", "*.pyc", ".DS_Store",
+        ".git", ".godot", "artifacts", "versions", ".venv", "__pycache__", "*.pyc", ".DS_Store", "baselines",
         "harness.py", "README.md"), dirs_exist_ok=True)
     if args.godot_dir != TEMPLATE_GODOT:
         (target / TEMPLATE_GODOT).rename(target / args.godot_dir)
