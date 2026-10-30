@@ -1,6 +1,6 @@
 {
   "_comment": "Project settings of godot-harness. Paths are relative to the repository root unless noted. Changing this file is a gate change (guard.py asks the human).",
-  "harness_version": "0.1.0",
+  "harness_version": "1.0.0",
   "godot_dir": "game",
   "godot_bin": "",
   "game_code_dir": "src",
