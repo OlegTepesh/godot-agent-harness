@@ -1,0 +1,5 @@
+#!/bin/sh
+# Gate on every commit, whoever commits (Claude Code, Codex, human). Enabled by:
+#   git config core.hooksPath tools/githooks
+ROOT="$(git rev-parse --show-toplevel)"
+exec "$ROOT/tools/py" "$ROOT/tools/precommit.py"

@@ -1,0 +1,215 @@
+"""Shared paths and rules for the agent harness tools (gate, hooks, perf, capture).
+
+Project-specific settings live in harness.json at the repository root:
+godot_dir (the Godot project folder), godot_bin, game_code_dir (where gameplay rules such as
+"randomness only through Rng" apply), rng_owner, heavy_dirs (kept out of git), max_commit_mb.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+TOOLS = ROOT / "tools"
+ARTIFACTS = ROOT / "artifacts"
+BASELINES = TOOLS / "baselines"
+CONFIG_FILE = ROOT / "harness.json"
+
+_DEFAULTS: dict[str, Any] = {
+    "godot_dir": "game",
+    "godot_bin": "",
+    "game_code_dir": "src",
+    "rng_owner": "src/core/rng.gd",
+    "heavy_dirs": ["art", "game/assets"],
+    "max_commit_mb": 5,
+}
+
+
+def _load_config() -> dict[str, Any]:
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return {**_DEFAULTS, **{k: v for k, v in data.items() if not k.startswith("_")}}
+
+
+def _default_godot_bin() -> str:
+    if sys.platform == "darwin":
+        return "/Applications/Godot.app/Contents/MacOS/Godot"
+    return shutil.which("godot") or shutil.which("godot4") or "godot"
+
+
+CONFIG = _load_config()
+GODOT_DIR: str = CONFIG["godot_dir"].strip("/").removeprefix(".").strip("/")  # "" = project.godot at the root
+GAME = ROOT / GODOT_DIR if GODOT_DIR else ROOT
+GAME_CODE_DIR: str = CONFIG["game_code_dir"].strip("/")  # relative to the Godot project
+RNG_OWNER: str = CONFIG["rng_owner"]  # relative to the Godot project
+HEAVY_DIRS: tuple[str, ...] = tuple(CONFIG["heavy_dirs"])
+MAX_COMMIT_MB: float = float(CONFIG["max_commit_mb"])
+GODOT_BIN = os.environ.get("GODOT_BIN") or CONFIG["godot_bin"] or _default_godot_bin()
+
+
+
+def in_godot(path: str) -> str:
+    """Repository-relative path of a file inside the Godot project."""
+    return f"{GODOT_DIR}/{path}" if GODOT_DIR else path
+
+
+# Files the agent must not weaken. While the gate is red, edits are denied (ratchet);
+# while it is green, the human confirms them. Paths are relative to ROOT; a trailing "/"
+# protects a whole directory.
+PROTECTED = (
+    "harness.json",
+    "tools/common.py",
+    "tools/godot.py",
+    "tools/gate.py",
+    "tools/check_file.py",
+    "tools/guard.py",
+    "tools/lint_resources.py",
+    "tools/perf.py",
+    "tools/scenarios.json",
+    "tools/perf_thresholds.json",
+    "tools/log_allowlist.txt",
+    "tools/gate_fixtures/",
+    "tools/baselines/",
+    "tools/githooks/",
+    ".claude/settings.json",
+    in_godot("harness/harness.gd"),
+    in_godot("harness/harness_scenario.gd"),
+    in_godot("harness/harness_perf.gd"),
+    in_godot("harness/check_all.gd"),
+)
+
+# Godot 3 API that models still write for Godot 4. (regex, replacement hint)
+GODOT3_TOKENS: tuple[tuple[str, str], ...] = (
+    (r"\byield\s*\(", "await signal / await func()"),
+    (r"^\s*export(\s*\(|\s+var\b)", "@export var"),
+    (r"^\s*onready\s+var\b", "@onready var"),
+    (r"^\s*tool\s*$", "@tool"),
+    (r"\bsetget\b", "свойство с set(value): / get:"),
+    (r"\.instance\(\)", ".instantiate()"),
+    (r"\bKinematicBody(2D)?\b", "CharacterBody3D / CharacterBody2D"),
+    (r"\bSpatial\b", "Node3D"),
+    (r"\bSpatialMaterial\b", "StandardMaterial3D"),
+    (r"\bMeshInstance\b", "MeshInstance3D"),
+    (r"\bRigidBody\b", "RigidBody3D"),
+    (r"\bStaticBody\b", "StaticBody3D"),
+    (r"\bCollisionShape\b", "CollisionShape3D"),
+    (r"\bRayCast\b", "RayCast3D"),
+    (r"\bPosition3D\b", "Marker3D"),
+    (r"\bPosition2D\b", "Marker2D"),
+    (r"\bPool(Byte|Int|Real|String|Vector2|Vector3|Color)Array\b", "Packed*Array"),
+    (r"\brand_range\s*\(", "Rng.randf_range()"),
+    (r"\bdeg2rad\b|\brad2deg\b", "deg_to_rad() / rad_to_deg()"),
+    (r"\bstepify\s*\(", "snappedf()"),
+    (r"\bstr2var\b|\bvar2str\b", "str_to_var() / var_to_str()"),
+    (r"\bfuncref\s*\(", "Callable"),
+    (r"\.connect\(\s*\"[^\"]+\"\s*,\s*self\b", "signal_name.connect(callable)"),
+    (r"\bFile\.new\(\)", "FileAccess.open()"),
+    (r"\bDirectory\.new\(\)", "DirAccess.open()"),
+    (r"\bOS\.get_ticks_(msec|usec)\b", "Time.get_ticks_msec() / usec()"),
+    (r"\bTween\.new\(\)", "create_tween()"),
+)
+
+# Gameplay randomness must go through Rng (RNG_OWNER).
+GLOBAL_RNG = re.compile(r"(?<![\w.])(randf|randi|randf_range|randi_range|randfn|randomize)\s*\(")
+
+_STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
+
+
+def mark_godot_ignored(directory: Path) -> None:
+    """Godot (and the harness) skip folders that contain .gdignore: tools, artifacts, versions."""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / ".gdignore").touch(exist_ok=True)
+    except OSError:
+        pass
+
+
+def project_files(game: Path = GAME) -> list[Path]:
+    """Files of the Godot project, skipping .godot/, .git/ and folders with .gdignore."""
+    files: list[Path] = []
+    for directory, subdirs, names in os.walk(game):
+        subdirs[:] = sorted(d for d in subdirs if d not in (".godot", ".git")
+                            and not (Path(directory) / d / ".gdignore").exists())
+        files += [Path(directory) / name for name in sorted(names)]
+    return files
+
+
+def godot_ignored(path: Path, game: Path = GAME) -> bool:
+    """True when Godot does not see the file: outside the project, in .godot/ or under a .gdignore."""
+    path, game = path.resolve(), game.resolve()
+    for parent in path.parents:
+        if parent == game:
+            return False
+        if parent.name in (".godot", ".git") or (parent / ".gdignore").exists():
+            return True
+    return True
+
+
+def rel(path: Path | str) -> str:
+    """Path relative to ROOT with forward slashes; absolute paths outside ROOT stay as is."""
+    p = Path(path)
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    p = Path(os.path.normpath(p))
+    try:
+        return p.relative_to(ROOT).as_posix()
+    except ValueError:
+        return p.as_posix()
+
+
+def res_to_path(res: str, game: Path = GAME) -> Path:
+    return game / res.removeprefix("res://")
+
+
+def path_to_res(path: Path, game: Path = GAME) -> str:
+    return "res://" + path.resolve().relative_to(game.resolve()).as_posix()
+
+
+def is_protected(relpath: str) -> bool:
+    return any(relpath == p or (p.endswith("/") and relpath.startswith(p)) for p in PROTECTED)
+
+
+def code_only(line: str) -> str:
+    """GDScript line without string literals and comments, for token checks."""
+    return _STRING.sub('""', line).split("#", 1)[0]
+
+
+def godot3_issues(text: str) -> list[tuple[int, str, str]]:
+    """(line number, matched token, replacement) for Godot 3 API in GDScript source."""
+    issues = []
+    for number, line in enumerate(text.splitlines(), 1):
+        code = code_only(line)
+        for pattern, hint in GODOT3_TOKENS:
+            match = re.search(pattern, code)
+            if match:
+                issues.append((number, match.group(0).strip(), hint))
+    return issues
+
+
+def read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def gate_is_red() -> bool:
+    last = read_json(ARTIFACTS / "gate" / "last.json", {})
+    return last.get("verdict") not in (None, "ok")
+
+
+mark_godot_ignored(ARTIFACTS)

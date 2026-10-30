@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run a tools/ script with the project venv (Python + Pillow); falls back to python3.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "$DIR/.venv/bin/python" ]; then
+	exec "$DIR/.venv/bin/python" "$@"
+fi
+exec python3 "$@"

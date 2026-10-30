@@ -1,0 +1,24 @@
+{
+  "_comment": "Пример ЛИЧНОГО сужения глобального слоя для игровых сессий. Скопируй в .claude/settings.local.json (он в .gitignore) и оставь только своё: /plugin показывает плагины, /context — что грузится в каждую сессию. Зачем: глобальные правила и сотни навыков едят контекст и спорят с docs/flow.md.",
+  "enabledPlugins": {
+    "<plugin>@<marketplace>": false
+  },
+  "disableClaudeAiConnectors": true,
+  "claudeMdExcludes": [
+    "**/.claude/rules/**",
+    "**/.claude/AGENTS.md"
+  ],
+  "skillOverrides": {
+    "<навык-не-про-игру>": "off"
+  },
+  "permissions": {
+    "ask": [
+      "mcp__blender__generate_3d"
+    ]
+  },
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  }
+}

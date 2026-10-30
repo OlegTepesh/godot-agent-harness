@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""The gate: one verdict for Claude Code (Stop hook), Codex (git pre-commit) and the human.
+
+  tools/py tools/gate.py --fast              lint, import, load every script/scene, unit tests (≤30 s);
+                                             instant when nothing changed since the last run
+  tools/py tools/gate.py --full              + all tests, scenarios with digests, windowed smoke, self-test
+  tools/py tools/gate.py --self-test         every broken fixture in tools/gate_fixtures must turn red
+  tools/py tools/gate.py --fast --hook=stop  Claude Code Stop hook protocol: exit 2 blocks the turn
+  tools/py tools/gate.py --accept-digests    store current scenario digests as reference (human confirms)
+  tools/py tools/gate.py --accept-test-count accept a smaller number of tests (human confirms)
+
+Exit codes: 0 green, 1 red, 3 infrastructure failure (no Godot, timeout).
+Only failures are printed; every run is appended to artifacts/gate/history.jsonl.
+"""
+from __future__ import annotations
+
+import argparse
+import functools
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+import godot
+from common import (ARTIFACTS, BASELINES, GAME, GAME_CODE_DIR, HEAVY_DIRS, ROOT, TOOLS, project_files, read_json,
+                    rel, write_json)
+from lint_resources import lint_tree
+
+GATE_DIR = ARTIFACTS / "gate"
+FIXTURES = TOOLS / "gate_fixtures"
+SCENARIOS = TOOLS / "scenarios.json"
+DIGESTS = BASELINES / "digests.json"
+TEST_COUNTS = BASELINES / "test_counts.json"
+FAST_BUDGET_S = 45.0
+RELEASE_AFTER_BLOCKS = 4  # identical Stop-hook blocks in a row before the turn is let go
+TEXT_SUFFIXES = {".gd", ".tscn", ".tres", ".gdshader"}
+CHECK_MARKER = "CHECK_ALL DONE"
+RESULT_LINE = re.compile(r"^HARNESS RESULT: (PASS|FAIL)\b.*$", re.M)
+FAIL_LINE = re.compile(r"^HARNESS FAIL: (.*)$", re.M)
+HEADLESS_FRAME_FUSE = 60 * 60 * 10  # ten minutes of game time
+
+
+@dataclass
+class Step:
+    name: str
+    ok: bool
+    lines: list[str] = field(default_factory=list)
+    info: str = ""
+    infra: bool = False
+    duration_s: float = 0.0
+
+
+@dataclass
+class GateResult:
+    mode: str
+    steps: list[Step]
+    duration_s: float
+    cached: bool = False
+
+    @property
+    def verdict(self) -> str:
+        if all(s.ok for s in self.steps):
+            return "ok"
+        return "infra" if any(s.infra for s in self.steps if not s.ok) else "fail"
+
+    def report(self) -> str:
+        if self.verdict == "ok":
+            infos = ", ".join(s.info or s.name for s in self.steps)
+            note = " (без изменений с прошлого прогона)" if self.cached else ""
+            return f"GATE OK {self.mode}: {infos} — {self.duration_s:.1f} с{note}"
+        lines = [f"GATE {self.verdict.upper()} {self.mode} — {self.duration_s:.1f} с"
+                 + (" (кэш: с прошлого красного прогона ничего не менялось)" if self.cached else "")]
+        for step in self.steps:
+            mark = "✓" if step.ok else "✗"
+            lines.append(f"{mark} {step.name}" + (f": {step.info}" if step.info else ""))
+            if not step.ok:
+                lines += [f"    {line}" for line in step.lines[:25]]
+                if len(step.lines) > 25:
+                    lines.append(f"    … и ещё {len(step.lines) - 25}")
+        return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- fingerprints
+
+def _game_files(game: Path = GAME) -> list[Path]:
+    return project_files(game)
+
+
+def _tool_files() -> list[Path]:
+    paths = list(TOOLS.glob("*.py")) + [SCENARIOS, TOOLS / "log_allowlist.txt"]
+    paths += [p for p in FIXTURES.rglob("*") if p.is_file()] + [p for p in BASELINES.rglob("*") if p.is_file()]
+    return sorted(p for p in paths if p.exists())
+
+
+def _stat_hash(paths: list[Path]) -> str:
+    digest = hashlib.sha256()
+    for path in paths:
+        st = path.stat()
+        digest.update(f"{rel(path)}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+    return digest.hexdigest()[:16]
+
+
+def change_fingerprint() -> str:
+    return _stat_hash(_game_files() + _tool_files())
+
+
+def import_fingerprint(game: Path = GAME) -> str:
+    """Changes only when an import is needed: files added/removed, assets or class_name scripts changed."""
+    digest = hashlib.sha256()
+    for path in _game_files(game):
+        name = path.relative_to(game).as_posix()
+        digest.update(name.encode())
+        text_file = path.suffix in TEXT_SUFFIXES
+        if not text_file or (path.suffix == ".gd" and "class_name" in path.read_text(errors="replace")):
+            st = path.stat()
+            digest.update(f"|{st.st_size}|{st.st_mtime_ns}".encode())
+        digest.update(b"\n")
+    return digest.hexdigest()[:16]
+
+
+# ---------------------------------------------------------------- steps
+
+def _timed(func: Callable[..., Step]) -> Callable[..., Step]:
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Step:
+        started = time.monotonic()
+        step = func(*args, **kwargs)
+        step.duration_s = time.monotonic() - started
+        return step
+    return wrapper
+
+
+def _godot_step(name: str, result: godot.RunResult, info: str = "") -> Step:
+    lines = [str(i) for i in result.issues]
+    if result.marker_missing:
+        lines.insert(0, f"нет строки «{result.marker_missing}» — процесс упал или завис")
+    if not result.ok:
+        lines.append(f"лог: {rel(result.log_path)}")
+    return Step(name, result.ok, lines, info, infra=result.verdict in ("timeout", "infra"))
+
+
+@_timed
+def step_lint(game: Path = GAME) -> Step:
+    issues = lint_tree(game)
+    return Step("lint", not issues, [str(i) for i in issues], "lint")
+
+
+@_timed
+def step_import(game: Path = GAME, force: bool = False) -> Step:
+    state_path = GATE_DIR / ("import_state.json" if game == GAME else "import_state_selftest.json")
+    fingerprint = import_fingerprint(game)
+    if not force and (game / ".godot").exists() and read_json(state_path, {}).get("fingerprint") == fingerprint:
+        return Step("import", True, info="import не нужен")
+    result = godot.run(["--import"], "import", 240, game=game)
+    if result.ok:
+        write_json(state_path, {"fingerprint": fingerprint})
+    return _godot_step("import", result, "import")
+
+
+@_timed
+def step_check(game: Path = GAME) -> Step:
+    result = godot.run(["--script", "res://harness/check_all.gd"], "check", 120, marker=CHECK_MARKER, game=game)
+    match = re.search(r"CHECK_ALL DONE files=(\d+) failed=(\d+)", result.output)
+    files = int(match.group(1)) if match else 0
+    step = _godot_step("check", result, f"{files} файлов загружено")
+    for failed in re.findall(r"^CHECK_ALL FAIL (\S+)", result.output, re.M):
+        step.ok = False
+        step.lines.insert(0, f"{failed}: не загрузился")
+    return step
+
+
+def _parse_junit(path: Path) -> tuple[int, list[str]]:
+    root = ET.parse(path).getroot()
+    total = 0
+    failures: list[str] = []
+    for case in root.iter("testcase"):
+        total += 1
+        for child in case:
+            if child.tag in ("failure", "error"):
+                text = (child.get("message") or child.text or "").strip().splitlines()
+                detail = next((t.strip() for t in text if t.strip()), child.tag)
+                failures.append(f"{case.get('classname')}::{case.get('name')}: {detail[:200]}")
+                break
+    return total, failures
+
+
+@_timed
+def step_tests(targets: list[str], label: str, game: Path = GAME, check_count: bool = True) -> Step:
+    report_dir = ARTIFACTS / "tests" / label
+    shutil.rmtree(report_dir, ignore_errors=True)
+    args = ["-s", "-d", "--remote-debug", "tcp://127.0.0.1:0", "res://addons/gdUnit4/bin/GdUnitCmdTool.gd"]
+    for target in targets:
+        args += ["-a", target]
+    args += ["-c", "--ignoreHeadlessMode", "-rd", os.path.relpath(report_dir, game), "-rc", "1"]
+    result = godot.run(args, f"tests-{label}", 300, game=game)
+    step = _godot_step(f"tests:{label}", result)
+    reports = sorted(report_dir.glob("*/results.xml"))
+    if not reports:
+        step.ok = False
+        step.lines.insert(0, "нет JUnit-отчёта: раннер тестов упал раньше конца")
+        return step
+    total, failures = _parse_junit(reports[-1])
+    step.info = f"{total} тестов"
+    if failures:
+        step.ok = False
+        step.lines = failures + step.lines
+    if total == 0:
+        step.ok = False
+        step.lines.insert(0, f"не найдено ни одного теста в {', '.join(targets)}")
+    if check_count and step.ok:
+        step = _check_test_count(step, label, total)
+    return step
+
+
+def _check_test_count(step: Step, label: str, total: int) -> Step:
+    counts = read_json(TEST_COUNTS, {})
+    known = counts.get(label, 0)
+    if total < known:
+        step.ok = False
+        step.lines.insert(0, f"тестов стало меньше: было {known}, стало {total}. Пропал набор? Если тесты "
+                             "удалены намеренно — tools/py tools/gate.py --accept-test-count (подтверждает человек)")
+    elif total > known:
+        counts[label] = total
+        write_json(TEST_COUNTS, counts)
+    return step
+
+
+def run_scenario(name: str, seed: int, args: list[str], *, window: bool = False,
+                 game: Path = GAME) -> tuple[godot.RunResult, dict, list[str]]:
+    state_path = ARTIFACTS / "runs" / f"{name}-{seed}.json"
+    state_path.unlink(missing_ok=True)
+    # Headless runs are uncapped: --quit-after is a cheap fuse if the harness never reports.
+    godot_args = [] if window else ["--fixed-fps", "60", "--quit-after", str(HEADLESS_FRAME_FUSE)]
+    godot_args += ["--", f"--scenario={name}", f"--seed={seed}", f"--state-out={state_path}", *args]
+    result = godot.run(godot_args, f"scenario-{name}", 180, headless=not window, marker="HARNESS RESULT:", game=game)
+    verdict = RESULT_LINE.search(result.output)
+    problems = FAIL_LINE.findall(result.output)
+    if verdict and verdict.group(1) == "FAIL" and not problems:
+        problems = ["сценарий вернул FAIL"]
+    return result, read_json(state_path, {}), problems
+
+
+def _digest_key(name: str, seed: int, args: list[str]) -> str:
+    return f"{name}@{seed} {' '.join(args)}".strip()
+
+
+@_timed
+def step_scenarios(accept_digests: bool = False) -> Step:
+    config = read_json(SCENARIOS, {})
+    digests = read_json(DIGESTS, {})
+    step = Step("scenarios", True)
+    runs = 0
+    for entry in config.get("headless", []):
+        for seed in entry.get("seeds", [1]):
+            runs += 1
+            name, args = entry["scenario"], entry.get("args", [])
+            result, state, problems = run_scenario(name, seed, args)
+            label = f"{name} seed={seed}"
+            if not result.ok or problems:
+                step.ok = False
+                step.lines += [f"{label}: {p}" for p in problems] + [f"{label}: {l}" for l in _godot_step(label, result).lines]
+                continue
+            if entry.get("digest"):
+                key, digest = _digest_key(name, seed, args), state.get("digest", "")
+                if accept_digests:
+                    digests[key] = digest
+                elif key not in digests:
+                    step.ok = False
+                    step.lines.append(f"{label}: нет эталона дайджеста — tools/py tools/gate.py --accept-digests")
+                elif digests[key] != digest:
+                    step.ok = False
+                    step.lines.append(f"{label}: дайджест изменился ({digests[key]} → {digest}). Поведение при том же "
+                                      "сиде стало другим. Намеренно (баланс, правила) — --accept-digests, иначе это регрессия")
+    if accept_digests:
+        write_json(DIGESTS, digests)
+    step.info = f"{runs} прогонов"
+    return step
+
+
+@_timed
+def step_window_smoke() -> Step:
+    config = read_json(SCENARIOS, {})
+    step = Step("window", True)
+    for entry in config.get("window", []):
+        for seed in entry.get("seeds", [1]):
+            result, _state, problems = run_scenario(entry["scenario"], seed, entry.get("args", []), window=True)
+            if not result.ok or problems:
+                step.ok = False
+                label = f"{entry['scenario']} (окно)"
+                step.lines += [f"{label}: {p}" for p in problems] + [f"{label}: {l}" for l in _godot_step(label, result).lines]
+    step.info = "запуск с окном"
+    return step
+
+
+# ---------------------------------------------------------------- self-test
+
+def _build_selftest_project() -> Path:
+    work = ARTIFACTS / "selftest" / "project"
+    shutil.rmtree(work.parent, ignore_errors=True)
+    heavy = [Path(d).name for d in HEAVY_DIRS if (ROOT / d).resolve().is_relative_to(GAME.resolve())]
+    service = (".godot", ".git", "addons", "artifacts", "versions", "tools", ".claude", "docs", *heavy)
+    shutil.copytree(GAME, work, ignore=shutil.ignore_patterns(*service))
+    (work / "addons").symlink_to(GAME / "addons", target_is_directory=True)
+    return work
+
+
+@_timed
+def step_self_test() -> Step:
+    """Each fixture in tools/gate_fixtures/fixtures.json must be caught by its stage."""
+    spec = read_json(FIXTURES / "fixtures.json", {})
+    work = _build_selftest_project()
+    for fixture in spec.get("fixtures", []):
+        target = work / fixture["place"].replace("{code}", GAME_CODE_DIR) / fixture["file"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(FIXTURES / fixture["file"], target)
+
+    found: dict[str, list[str]] = {
+        "lint": step_lint(work).lines,
+        "import": step_import(work, force=True).lines,
+    }
+    found["check"] = step_check(work).lines
+    found["test"] = step_tests(["res://tests/selftest"], "selftest", game=work, check_count=False).lines
+    step = Step("self-test", True)
+    caught = 0
+    for fixture in spec.get("fixtures", []):
+        if fixture.get("support"):
+            continue
+        stem = Path(fixture["file"]).stem
+        hits = [line for line in found[fixture["stage"]] if stem in line and re.search(fixture["expect"], line)]
+        if hits:
+            caught += 1
+        else:
+            step.ok = False
+            step.lines.append(f"{fixture['file']}: стадия {fixture['stage']} не поймала «{fixture['expect']}» — гейт ослеп")
+
+    if spec.get("failing_scenarios"):
+        step_import()  # class cache for the real project; its own errors are the fast gate's business
+    for scenario in spec.get("failing_scenarios", []):
+        result, _state, problems = run_scenario(scenario, 1, [])
+        if RESULT_LINE.search(result.output) is None:
+            step.ok = False
+            step.lines.append(f"сценарий {scenario} не дошёл до вердикта — харнесс не загрузился или завис")
+            step.lines += [str(i) for i in result.issues[:5]] + [f"лог: {rel(result.log_path)}"]
+        elif not problems:
+            step.ok = False
+            step.lines.append(f"сценарий {scenario} должен падать, а прошёл — проверка «симуляция идёт» сломана")
+        else:
+            caught += 1
+    step.info = f"{caught} сломанных примеров пойманы"
+    return step
+
+
+# ---------------------------------------------------------------- modes
+
+def run_fast(use_cache: bool = True) -> GateResult:
+    started = time.monotonic()
+    fingerprint = change_fingerprint()
+    cache = read_json(GATE_DIR / "cache_fast.json", {})
+    if use_cache and cache.get("fingerprint") == fingerprint and cache.get("verdict") in ("ok", "fail"):
+        steps = [Step(s["name"], s["ok"], s["lines"], s["info"]) for s in cache["steps"]]
+        return GateResult("fast", steps, time.monotonic() - started, cached=True)
+
+    steps = [step_lint(), step_import()]
+    if steps[-1].ok:
+        steps.append(step_check())
+        if steps[-1].ok:
+            steps.append(step_tests(["res://tests/unit"], "unit"))
+    result = GateResult("fast", steps, time.monotonic() - started)
+    if result.verdict in ("ok", "fail"):
+        write_json(GATE_DIR / "cache_fast.json", {
+            "fingerprint": change_fingerprint(),
+            "verdict": result.verdict,
+            "steps": [{"name": s.name, "ok": s.ok, "lines": s.lines, "info": s.info} for s in steps],
+        })
+    return result
+
+
+def run_full(accept_digests: bool = False) -> GateResult:
+    started = time.monotonic()
+    fast = run_fast(use_cache=False)
+    steps = list(fast.steps)
+    if fast.verdict == "ok":
+        steps.append(step_tests(["res://tests"], "all"))
+        steps.append(step_scenarios(accept_digests))
+        steps.append(step_window_smoke())
+        steps.append(step_self_test())
+    return GateResult("full", steps, time.monotonic() - started)
+
+
+def _record(result: GateResult) -> None:
+    entry = {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "mode": result.mode,
+        "verdict": result.verdict,
+        "duration_s": round(result.duration_s, 1),
+        "cached": result.cached,
+        "failures": [line for s in result.steps if not s.ok for line in s.lines[:5]][:15],
+    }
+    GATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(GATE_DIR / "history.jsonl", "a", encoding="utf-8") as history:
+        history.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    write_json(GATE_DIR / "last.json", {"verdict": result.verdict, "mode": result.mode, "time": entry["time"]})
+
+
+def _stop_hook(result: GateResult, payload: dict) -> int:
+    """Claude Code Stop hook: exit 2 + stderr blocks the turn; after N identical blocks, let go loudly."""
+    streak_path = GATE_DIR / "stop_streak.json"
+    if result.verdict == "ok":
+        streak_path.unlink(missing_ok=True)
+        return 0
+    report = result.report()
+    failure_id = hashlib.sha256("\n".join(l for s in result.steps for l in s.lines).encode()).hexdigest()[:12]
+    streak = read_json(streak_path, {})
+    count = streak.get("count", 0) + 1 if streak.get("failure") == failure_id and payload.get("stop_hook_active") else 1
+    write_json(streak_path, {"failure": failure_id, "count": count})
+    if count >= RELEASE_AFTER_BLOCKS:
+        message = (f"ГЕЙТ КРАСНЫЙ: ход отпущен после {count} одинаковых блокировок подряд, код сломан.\n{report}\n"
+                   "Агент: опиши пользователю, что не получается починить, и не правь гейт.")
+        print(json.dumps({"systemMessage": message}, ensure_ascii=False))
+        return 0
+    print(report, file=sys.stderr)
+    print("\nХод не закончен: гейт красный. Почини причину в коде (не гейт, не тесты, не пороги) "
+          "и закончи ход снова. Две неудачные попытки на одной ошибке — откати правку и опиши проблему.",
+          file=sys.stderr)
+    return 2
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--fast", action="store_true")
+    mode.add_argument("--full", action="store_true")
+    mode.add_argument("--self-test", action="store_true")
+    mode.add_argument("--accept-digests", action="store_true")
+    mode.add_argument("--accept-test-count", action="store_true")
+    parser.add_argument("--hook", choices=["stop"], help="speak the Claude Code hook protocol")
+    parser.add_argument("--no-cache", action="store_true", help="--fast: run even if nothing changed")
+    options = parser.parse_args()
+
+    payload: dict = {}
+    if options.hook == "stop":
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        payload = json.loads(raw) if raw.strip() else {}
+
+    if options.accept_test_count:
+        write_json(TEST_COUNTS, {})
+        result = run_full()
+    elif options.fast:
+        result = run_fast(use_cache=not options.no_cache)
+    elif options.full:
+        result = run_full()
+    elif options.self_test:
+        started = time.monotonic()
+        result = GateResult("self-test", [step_self_test()], 0.0)
+        result.duration_s = time.monotonic() - started
+    else:
+        result = run_full(accept_digests=True)
+        result.mode = "accept-digests"
+
+    _record(result)
+    if options.fast and result.duration_s > FAST_BUDGET_S and not result.cached:
+        print(f"ВНИМАНИЕ: --fast шёл {result.duration_s:.0f} с при бюджете {FAST_BUDGET_S:.0f} с — "
+              "вынеси медленное в --full", file=sys.stderr)
+    if options.hook == "stop":
+        return _stop_hook(result, payload)
+    print(result.report())
+    return {"ok": 0, "fail": 1, "infra": 3}[result.verdict]
+
+
+if __name__ == "__main__":
+    os.chdir(ROOT)
+    sys.exit(main())

@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Single entry point for running Godot: timeout, one run at a time, full log to a file,
+verdict read from the log.
+
+Godot's exit code is not a verdict: `--check-only` returns 0 on parse errors and load() of a
+broken script still returns a resource. So errors and warnings are read from the output, and a
+run that must print a marker line (CHECK_ALL DONE, HARNESS RESULT) fails without it.
+
+Ad-hoc runs (instead of calling the Godot binary directly):
+  tools/py tools/godot.py run [--window] [--timeout 60] [--marker TEXT] -- <godot args>
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from common import ARTIFACTS, GAME, GODOT_BIN, ROOT, TOOLS
+
+LOG_DIR = ARTIFACTS / "logs"
+LOCK_FILE = ARTIFACTS / ".godot.lock"
+ALLOWLIST = TOOLS / "log_allowlist.txt"
+KEEP_LOGS = 200
+SUMMARY_LINES = 30
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_ISSUE = re.compile(r"^(SCRIPT ERROR|USER SCRIPT ERROR|USER ERROR|ERROR|USER WARNING|WARNING): (.*)$")
+_AT = re.compile(r"^\s+at: .*?\(((?:res://)?[^()]+?:\d+)\)\s*$")
+_CRASH = re.compile(r"Program crashed with signal|CrashHandlerException|Segmentation fault|Abort trap")
+_FAILED_SCRIPT = re.compile(r'Failed to load script "(res://[^"]+)" with error "Parse error"')
+
+
+@dataclass(frozen=True)
+class Issue:
+    kind: str  # "error" | "warning" | "crash"
+    message: str
+    location: str = ""
+
+    def __str__(self) -> str:
+        where = f"{self.location}: " if self.location else ""
+        return f"{where}{self.message}"
+
+
+@dataclass
+class RunResult:
+    kind: str
+    verdict: str  # "ok" | "fail" | "timeout" | "infra"
+    returncode: int | None
+    issues: list[Issue]
+    log_path: Path
+    duration_s: float
+    output: str
+    marker_missing: str = ""
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.verdict == "ok"
+
+    def summary(self, limit: int = SUMMARY_LINES) -> str:
+        lines = [f"[{self.kind}] {self.verdict.upper()} за {self.duration_s:.1f} с — лог: {_rel(self.log_path)}"]
+        lines += [f"  {note}" for note in self.notes]
+        if self.marker_missing:
+            lines.append(f"  нет строки-маркера «{self.marker_missing}»: процесс упал или завис")
+        for issue in self.issues[:limit]:
+            lines.append(f"  {issue}")
+        if len(self.issues) > limit:
+            lines.append(f"  … и ещё {len(self.issues) - limit}, полный список в логе")
+        return "\n".join(lines)
+
+
+def _rel(path: Path) -> str:
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def load_allowlist(path: Path = ALLOWLIST) -> list[re.Pattern[str]]:
+    patterns = []
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            body = line.split("  #", 1)[0].strip()
+            if body and not body.startswith("#"):
+                patterns.append(re.compile(body))
+    return patterns
+
+
+def _location(raw: str, game: Path) -> str:
+    """res://a/b.gd:12 -> game/a/b.gd:12 (clickable); engine sources stay as they are."""
+    if raw.startswith("res://"):
+        return _rel(game / raw.removeprefix("res://"))
+    return raw
+
+
+def parse_log(text: str, game: Path = GAME, allow: list[re.Pattern[str]] | None = None) -> list[Issue]:
+    allow = load_allowlist() if allow is None else allow
+    lines = text.splitlines()
+    issues: list[Issue] = []
+    seen: set[tuple[str, str]] = set()
+    parse_failed: set[str] = set()
+    for i, line in enumerate(lines):
+        if _CRASH.search(line):
+            issues.append(Issue("crash", line.strip()))
+            continue
+        match = _ISSUE.match(line)
+        if not match:
+            continue
+        level, message = match.groups()
+        if any(p.search(message) for p in allow):
+            continue
+        location = ""
+        if i + 1 < len(lines):
+            at = _AT.match(lines[i + 1])
+            if at and at.group(1).startswith("res://"):
+                location = _location(at.group(1), game)
+                parse_failed.add(at.group(1).rsplit(":", 1)[0])
+        failed = _FAILED_SCRIPT.search(message)
+        if failed and failed.group(1) in parse_failed:
+            continue  # already reported by its Parse Error lines
+        key = (message, location)
+        if key in seen:
+            continue
+        seen.add(key)
+        kind = "warning" if "WARNING" in level else "error"
+        prefix = "WARNING: " if kind == "warning" else ""
+        issues.append(Issue(kind, prefix + message, location))
+    return issues
+
+
+class _Lock:
+    """One Godot process at a time: parallel runs break timing checks and overload the machine."""
+
+    def __init__(self, wait_s: float) -> None:
+        self.wait_s = wait_s
+        self.handle = None
+
+    def __enter__(self) -> "_Lock":
+        LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = open(LOCK_FILE, "w")
+        deadline = time.monotonic() + self.wait_s
+        announced = False
+        while True:
+            try:
+                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("другой запуск Godot держит очередь слишком долго")
+                if not announced:
+                    print("  жду, пока закончится другой запуск Godot…", file=sys.stderr)
+                    announced = True
+                time.sleep(0.5)
+
+    def __exit__(self, *_exc: object) -> None:
+        if self.handle:
+            fcntl.flock(self.handle, fcntl.LOCK_UN)
+            self.handle.close()
+
+
+def _new_log_path(kind: str) -> Path:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    logs = sorted(LOG_DIR.glob("*.log"))
+    for old in logs[: max(0, len(logs) - KEEP_LOGS)]:
+        old.unlink(missing_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    return LOG_DIR / f"{stamp}-{kind}.log"
+
+
+def run(
+    args: list[str],
+    kind: str,
+    timeout: float,
+    *,
+    headless: bool = True,
+    marker: str | None = None,
+    game: Path = GAME,
+    lock_wait: float = 900.0,
+) -> RunResult:
+    """Run Godot on the project with a timeout and return a verdict read from its output.
+
+    The verdict ignores the exit code; callers that need it (harness PASS/FAIL) read the output.
+    """
+    command = [GODOT_BIN, "--path", str(game)]
+    if headless:
+        command.append("--headless")
+    command += args
+    log_path = _new_log_path(kind)
+    if not Path(GODOT_BIN).exists():
+        log_path.write_text(f"Godot not found: {GODOT_BIN}\n", encoding="utf-8")
+        return RunResult(kind, "infra", None, [Issue("error", f"нет бинарника Godot: {GODOT_BIN}")], log_path, 0.0, "")
+
+    started = time.monotonic()
+    try:
+        with _Lock(lock_wait):
+            output, returncode, timed_out = _spawn(command, timeout)
+    except TimeoutError as error:
+        return RunResult(kind, "infra", None, [Issue("error", str(error))], log_path, 0.0, "")
+    duration = time.monotonic() - started
+    output = _ANSI.sub("", output)
+    log_path.write_text(f"$ {' '.join(command)}\n\n{output}", encoding="utf-8")
+
+    issues = parse_log(output, game)
+    missing = marker if marker and marker not in output else ""
+    if timed_out:
+        verdict = "timeout"
+        issues.insert(0, Issue("error", f"таймаут {timeout:.0f} с: процесс убит"))
+    elif issues or missing:
+        verdict = "fail"
+    else:
+        verdict = "ok"
+    return RunResult(kind, verdict, returncode, issues, log_path, duration, output, missing)
+
+
+def _spawn(command: list[str], timeout: float) -> tuple[str, int | None, bool]:
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        start_new_session=True,
+    )
+    try:
+        output, _ = process.communicate(timeout=timeout)
+        return output, process.returncode, False
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        output, _ = process.communicate()
+        return output or "", None, True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run Godot with timeout, queue and log parsing.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    run_parser = sub.add_parser("run", help="ad-hoc run; Godot args go after --")
+    run_parser.add_argument("--window", action="store_true", help="run with a window (default: headless)")
+    run_parser.add_argument("--timeout", type=float, default=60.0)
+    run_parser.add_argument("--marker", default=None, help="line the run must print")
+    run_parser.add_argument("godot_args", nargs=argparse.REMAINDER)
+    options = parser.parse_args()
+
+    godot_args = options.godot_args[1:] if options.godot_args[:1] == ["--"] else options.godot_args
+    result = run(godot_args, "adhoc", options.timeout, headless=not options.window, marker=options.marker)
+    print(result.summary())
+    return {"ok": 0, "fail": 1, "timeout": 3, "infra": 3}[result.verdict]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

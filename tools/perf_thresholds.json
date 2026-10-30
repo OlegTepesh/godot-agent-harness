@@ -1,0 +1,8 @@
+{
+  "_comment": "The dev machine is usually not the target hardware: numbers here are RELATIVE (regression vs the baseline of this machine at gate_step load) plus a catastrophe floor. Absolute targets are measured on the target platform. Changing this file is a gate change (guard.py asks the human).",
+  "gate_step": 1000,
+  "regression_pct": 15,
+  "improvement_pct": 10,
+  "p99_warn_pct": 30,
+  "floor_fps": 5
+}

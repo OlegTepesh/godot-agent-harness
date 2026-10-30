@@ -1,0 +1,17 @@
+{
+  "_comment": "Deliberately broken code for gate.py --self-test. Each fixture is copied to <place>/<file> in a throwaway copy of the Godot project ({code} = game_code_dir from harness.json) and must be caught by <stage> with a line matching <expect>. support = helper file, not a check.",
+  "fixtures": [
+    {"file": "selftest_helper.gd", "place": "selftest", "support": true},
+    {"file": "godot3_yield.gd", "place": "selftest", "stage": "check", "expect": "Parse Error"},
+    {"file": "godot3_export.gd", "place": "selftest", "stage": "lint", "expect": "Godot 3"},
+    {"file": "renamed_method.gd", "place": "selftest", "stage": "check", "expect": "run\\(\\)"},
+    {"file": "untyped_var.gd", "place": "selftest", "stage": "check", "expect": "static type"},
+    {"file": "variant_trap.gd", "place": "selftest", "stage": "check", "expect": "instantiate|infer|Variant"},
+    {"file": "broken_ref.tscn", "place": "selftest", "stage": "lint", "expect": "несуществующий файл"},
+    {"file": "global_rng.gd", "place": "{code}/selftest", "stage": "lint", "expect": "глобальный randf"},
+    {"file": "failing_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_fails"},
+    {"file": "coroutine_failure_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_fails_after_await"},
+    {"file": "crashing_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_crashes"}
+  ],
+  "failing_scenarios": ["selftest_frozen"]
+}

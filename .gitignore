@@ -1,0 +1,22 @@
+# Godot cache (rebuilt by --import)
+game/.godot/
+
+# Heavy files (heavy_dirs in harness.json): not in git, versioned by tools/snapshot.py
+art/
+game/assets/
+versions/
+
+# Harness outputs (logs, frames, run JSON)
+artifacts/
+
+# Builds
+builds/
+
+# Python
+tools/.venv/
+__pycache__/
+*.pyc
+
+# OS / local
+.DS_Store
+.claude/settings.local.json

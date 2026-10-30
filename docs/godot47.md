@@ -1,0 +1,98 @@
+# Godot 4.7 для агента: справочник и ловушки
+
+Читай перед незнакомым API. Здесь только то, в чём модель ошибается, или то, что проверено на практике (Godot 4.7.1, macOS). Если ловушку пришлось обходить дважды, допиши её сюда: этот файл — общий для проекта и пополняется.
+
+## Godot 3 → Godot 4
+
+Модели по привычке пишут API Godot 3. Guard-хук и линтер ловят это до запуска (список в `tools/common.py`).
+
+| Godot 3 | Godot 4.7 |
+|---|---|
+| `yield(obj, "signal")` | `await obj.signal` |
+| `export var x = 1` | `@export var x: int = 1` |
+| `onready var n = $N` | `@onready var n: Node3D = $N` |
+| `tool` | `@tool` |
+| `setget` | `var x: int: set(value): …` / `get: …` |
+| `scene.instance()` | `scene.instantiate()` |
+| `connect("sig", self, "_on")` | `sig.connect(_on)` |
+| `Spatial`, `KinematicBody`, `MeshInstance` | `Node3D`, `CharacterBody3D`, `MeshInstance3D` |
+| `SpatialMaterial` | `StandardMaterial3D` |
+| `Position3D` | `Marker3D` |
+| `PoolVector3Array` и т. п. | `PackedVector3Array` |
+| `rand_range`, `randi()` | только `Rng.randf_range()`, `Rng.randi_range()` (сервис обвязки) |
+| `deg2rad`, `stepify`, `str2var` | `deg_to_rad`, `snappedf`, `str_to_var` |
+| `OS.get_ticks_msec()` | `Time.get_ticks_msec()` |
+| `File.new()`, `Directory.new()` | `FileAccess.open()`, `DirAccess.open()` |
+| `Tween.new()` | `create_tween()` |
+
+## Строгая типизация: ловушки (проверено)
+
+Настройки в `[debug]` проекта превращают предупреждения в ошибки разбора.
+
+- **`:=` от Variant.** `var s := load(path).instantiate()` — ошибка: `load()` возвращает `Resource`, тип не выводится. Правильно:
+  ```gdscript
+  var packed := load(path) as PackedScene
+  var node := packed.instantiate()
+  ```
+- **Конструктор от Variant.** `int(d["k"])`, `float(d["k"])`, `bool(d["k"])`, `Vector2(a[0], a[1])` — ошибка «supertype Variant». Правильно: `var k: int = d["k"]` (присваивание Variant типизированной переменной разрешено).
+- **Нетипизированный цикл.** `for x in untyped_array:` — ошибка «iterator has no static type». Пиши `for x: String in …` или делай массив типизированным (`PackedStringArray`, `Array[String]`).
+- **Константы-массивы** объявляй с типом: `const NAMES: PackedStringArray = ["a", "b"]`.
+- **Вызов метода на Variant** (`dict.some.size()`) — ошибка: сначала положи значение в типизированную переменную.
+- **`script.new()` возвращает Variant.** Делай `var obj: Object = script.new()`, затем `obj as MyClass`. Приведение `as` от Variant — ошибка `unsafe_cast`.
+- **Новый `class_name`** невидим другим скриптам до `--import`. Хук и гейт делают импорт сами. Без импорта получишь каскад ложных ошибок «not present on Variant».
+
+## Запуск движка (проверено)
+
+- `--check-only` возвращает код 0 даже при ошибках разбора. `load()` сломанного скрипта тоже не возвращает `null`. Вердикт берётся только из лога; это делает `tools/godot.py`.
+- Ошибки идут в stderr в формате `SCRIPT ERROR: Parse Error: …` и следующей строкой `at: GDScript::reload (res://path.gd:12)`.
+- `--headless` ничего не рендерит, шейдеры не компилируются по-настоящему. Картинка и ошибки шейдеров — только в запуске с окном. На macOS нет xvfb, окно появляется на экране.
+- `--write-movie <путь.png> --fixed-fps 30` пишет последовательность PNG, одинаковую при каждом прогоне. Первый кадр рендерится до `_process`: камеру ставь в `setup()` сценария.
+- `--fixed-fps 60` без окна гонит симуляцию быстрее реального времени.
+- Время GPU (`RenderingServer.viewport_get_measured_render_time_gpu`) на Metal в 4.7.1 приходит нулём. Перф судим по времени кадра.
+- При фатальной ошибке на macOS Godot может повиснуть в системном диалоге. Поэтому таймауты стоят на каждом вызове в `tools/godot.py`.
+- Процессы Godot идут строго по одному (замок в `tools/godot.py`). Параллельные прогоны ломают замеры.
+
+## GdUnit4 6.2.2 (проверено)
+
+- Раннер: `-s -d --remote-debug tcp://127.0.0.1:0 res://addons/gdUnit4/bin/GdUnitCmdTool.gd -a <dir> -c --ignoreHeadlessMode -rd <путь> -rc 1`. Гейт собирает эту команду сам.
+- Трюк с `--remote-debug …:0` не даёт ошибке разбора увести процесс в интерактивный `debug>`. Две строки ERROR от него в белом списке.
+- `-rd` с абсолютным путём GdUnit склеивает с корнем проекта. Передавай путь относительно папки Godot-проекта (гейт так и делает).
+- «No test cases found» завершается с кодом 0. Гейт считает ноль тестов красным и следит, чтобы их число не падало.
+- Падение после `await` и вызов метода на `null` GdUnit честно отмечает как FAILED/ERROR (проверено фикстурами самотеста).
+
+## Харнесс: как писать сценарий
+
+```gdscript
+extends HarnessScenario
+## Что проверяет сценарий одной строкой.
+
+func setup() -> void:            # построить мир, поставить камеру
+	pass
+
+func planned_ticks() -> int:     # длительность, если не задана флагом
+	return 600
+
+func on_tick(tick: int) -> void: # шаг симуляции (фиксированный тик 60 Гц)
+	pass
+
+func collect_state() -> Dictionary:
+	return {"killed": _killed}
+
+func digest_source() -> Dictionary:  # то, что обязано совпадать при одном сиде
+	return {"killed": _killed}
+
+func evaluate(state: Dictionary) -> void:
+	var killed: int = state["killed"]
+	expect(killed > 0, "никто не убит — бой не шёл")
+```
+
+- Без единого `expect()` сценарий падает.
+- `perf_step("n=1000", {"count": 1000})` открывает ступень замера, пустая метка — прогрев. `perf_system("move", ms)` добавляет время системы в разбивку.
+- `mark("boss")` отмечает кадр для контактного листа `/capture`.
+- Сценарий читает свои флаги через `options.get_int("steps", 300)` и т. п.
+
+## Сцены и ресурсы как текст
+
+- `ext_resource` пиши с `path="res://…"` и без `uid` — UID проставит Godot. Чужой UID линтер сверяет с `.uid`/`.import`.
+- `id` у `ext_resource` и `sub_resource` уникальны внутри файла. Родитель ноды (`parent="A/B"`) объявлен выше.
+- Сложные структуры собирай кодом, а `.tscn` держи короткими: так их проще проверять линтером и ревьюить.
