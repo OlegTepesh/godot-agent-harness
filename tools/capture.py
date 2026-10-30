@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic frame capture -> contact sheet for the visual reviewer.
 
-  tools/py tools/capture.py                               # perf_probe, 6 s, 8 frames
+  tools/py tools/capture.py                               # load_scenario from harness.json, 6 s, 8 frames
   tools/py tools/capture.py --scenario smoke_boot --seconds 3 --count 4
   tools/py tools/capture.py --scenario perf_probe -- --steps=200    # extra scenario flags after --
 
@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 import godot
-from common import ARTIFACTS, TOOLS, read_json, rel, write_json
+from common import ARTIFACTS, LOAD_SCENARIO, TOOLS, read_json, rel, write_json
 
 CAPTURES = ARTIFACTS / "capture"
 KEEP = 20
@@ -45,7 +45,7 @@ def pick_frames(total: int, count: int, marks: list[tuple[int, str]]) -> list[tu
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--scenario", default="perf_probe")
+    parser.add_argument("--scenario", default=LOAD_SCENARIO)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--seconds", type=float, default=6.0)
     parser.add_argument("--fps", type=int, default=30)

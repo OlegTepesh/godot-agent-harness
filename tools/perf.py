@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Perf check under load: windowed run, load steps, percentiles vs this machine's baseline.
 
-  tools/py tools/perf.py                    # perf_probe, steps 300..3000, compare with baseline
-  tools/py tools/perf.py --scenario <name>  # the project's own load scenario (same flags)
+  tools/py tools/perf.py                    # load_scenario from harness.json, steps 300..3000, vs baseline
+  tools/py tools/perf.py --scenario <name>  # another scenario with the same flags
   tools/py tools/perf.py --repeat 3         # median of 3 runs (less noise)
   tools/py tools/perf.py --accept           # store as baseline (refused if it is a regression)
   tools/py tools/perf.py --accept --allow-regression   # human only (guard.py asks)
@@ -11,22 +11,27 @@ The dev machine is usually not the target hardware, so verdicts are RELATIVE: wo
 the baseline of this machine, plus a catastrophe floor (tools/perf_thresholds.json). Absolute
 targets are measured on the target platform. Not part of the Stop hook: run after touching
 mass objects, rendering or shaders, and before merging such changes.
+The machine name in the baseline file is stable: HARNESS_MACHINE_ID if set, LocalHostName on
+macOS (the network hostname there follows DHCP and VPN and may turn into an IP address),
+the hostname elsewhere.
 Exit codes: 0 ok/improved, 1 regression/floor/no baseline, 3 run failed.
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import math
 import os
 import platform
 import re
 import statistics
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
 import godot
-from common import ARTIFACTS, BASELINES, TOOLS, read_json, rel, write_json
+from common import ARTIFACTS, BASELINES, LOAD_SCENARIO, TOOLS, read_json, rel, write_json
 
 THRESHOLDS = TOOLS / "perf_thresholds.json"
 DEFAULT_STEPS = "300,600,1000,1500,2000,3000"
@@ -41,8 +46,17 @@ def percentile(values: list[float], q: float) -> float:
     return ordered[index]
 
 
+@functools.cache
 def machine_id() -> str:
-    return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{platform.node().split('.')[0]}-{platform.machine()}")
+    name = os.environ.get("HARNESS_MACHINE_ID", "").strip()
+    if not name and sys.platform == "darwin":
+        try:
+            name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True,
+                                  timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            name = ""
+    name = name or platform.node().split(".")[0]
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{name}-{platform.machine()}")
 
 
 def baseline_path(scenario: str) -> Path:
@@ -153,7 +167,7 @@ def table(current: dict[str, dict], baseline: dict[str, dict] | None) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--scenario", default="perf_probe")
+    parser.add_argument("--scenario", default=LOAD_SCENARIO)
     parser.add_argument("--steps", default=DEFAULT_STEPS)
     parser.add_argument("--step-seconds", type=float, default=4.0)
     parser.add_argument("--warmup", type=float, default=2.0)

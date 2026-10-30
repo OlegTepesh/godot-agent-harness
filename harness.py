@@ -133,9 +133,14 @@ def write_config(target: Path, godot_dir: str) -> str:
     dest = target / "harness.json"
     if dest.exists():
         config = json.loads(dest.read_text(encoding="utf-8"))
-        config["harness_version"] = json.loads((TEMPLATE / "harness.json").read_text())["harness_version"]
+        template = json.loads((TEMPLATE / "harness.json").read_text(encoding="utf-8"))
+        config["harness_version"] = template["harness_version"]
+        added = [key for key in template if key not in config]  # keys of a newer harness, with defaults
+        for key in added:
+            config[key] = template[key]
         dest.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        return "версия обновлена, настройки проекта не тронуты"
+        return "версия обновлена, настройки проекта не тронуты" + (
+            f"; новые ключи с умолчаниями: {', '.join(added)}" if added else "")
     config = json.loads((TEMPLATE / "harness.json").read_text(encoding="utf-8"))
     config["godot_dir"] = godot_dir or "."
     config["heavy_dirs"] = []  # an existing repo decides itself which folders leave git

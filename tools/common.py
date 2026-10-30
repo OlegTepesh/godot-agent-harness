@@ -2,7 +2,8 @@
 
 Project-specific settings live in harness.json at the repository root:
 godot_dir (the Godot project folder), godot_bin, game_code_dir (where gameplay rules such as
-"randomness only through Rng" apply), rng_owner, heavy_dirs (kept out of git), max_commit_mb.
+"randomness only through Rng" apply), rng_owner, heavy_dirs (kept out of git), max_commit_mb,
+load_scenario (the default scenario of perf.py and capture.py).
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ _DEFAULTS: dict[str, Any] = {
     "rng_owner": "src/core/rng.gd",
     "heavy_dirs": ["art", "game/assets"],
     "max_commit_mb": 5,
+    "load_scenario": "perf_probe",
 }
 
 
@@ -51,6 +53,7 @@ GAME_CODE_DIR: str = CONFIG["game_code_dir"].strip("/")  # relative to the Godot
 RNG_OWNER: str = CONFIG["rng_owner"]  # relative to the Godot project
 HEAVY_DIRS: tuple[str, ...] = tuple(CONFIG["heavy_dirs"])
 MAX_COMMIT_MB: float = float(CONFIG["max_commit_mb"])
+LOAD_SCENARIO: str = CONFIG["load_scenario"]  # the project's load scenario; perf_probe until it has one
 GODOT_BIN = os.environ.get("GODOT_BIN") or CONFIG["godot_bin"] or _default_godot_bin()
 
 

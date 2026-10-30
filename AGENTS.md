@@ -22,7 +22,7 @@
 | Полный гейт (конец фичи, перед версией) | `tools/py tools/gate.py --full` |
 | Проверка одного файла | `tools/py tools/check_file.py <путь>` |
 | Сценарий харнесса без окна | `tools/py tools/godot.py run --marker "HARNESS RESULT:" -- --fixed-fps 60 -- --scenario=<имя> --seed=1` |
-| Перф под нагрузкой (окно, около 30 с) | `tools/py tools/perf.py --scenario <имя>` |
+| Перф под нагрузкой (окно, около 30 с; сценарий по умолчанию — `load_scenario` из `harness.json`) | `tools/py tools/perf.py` |
 | Кадры и контактный лист | `tools/py tools/capture.py --scenario <имя>` |
 | Произвольный запуск Godot | `tools/py tools/godot.py run [--window] -- <аргументы>` |
 | Версия тяжёлых файлов | `tools/py tools/snapshot.py create vX.Y_slug --note "…"` |

@@ -22,7 +22,7 @@
 
 ```
 <repo>/
-├── harness.json            # настройки проекта: godot_dir, godot_bin, game_code_dir, rng_owner, heavy_dirs, max_commit_mb
+├── harness.json            # настройки проекта: godot_dir, godot_bin, game_code_dir, rng_owner, heavy_dirs, max_commit_mb, load_scenario
 ├── AGENTS.md               # правила для Claude и Codex; секция обвязки между маркерами godot-harness
 ├── CLAUDE.md               # @AGENTS.md + @docs/flow.md + раздел только для Claude
 ├── .claude/
@@ -127,6 +127,7 @@ Autoload `Harness` бездействует без флага `--scenario` и в
 ### Перф — `tools/perf.py`
 
 - Запуск в окне без vsync.
+- Сценарий по умолчанию — `load_scenario` из `harness.json`, в шаблоне это `perf_probe`. Он же — сценарий по умолчанию у `capture.py`.
 - Ступени нагрузки (`--steps=300,600,1000,…`), прогрев не учитывается.
 - Метрики по ступеням: p50/p95/p99 кадра, draw calls, время по системам (`perf_system()`).
 - Пороги в `perf_thresholds.json`:
@@ -134,6 +135,7 @@ Autoload `Harness` бездействует без флага `--scenario` и в
   - FPS ниже `floor_fps` на ступенях до `gate_step` — красный;
   - улучшение больше `improvement_pct` — предлагается обновить базовую линию.
 - Базовая линия своя для каждой машины (`tools/baselines/perf/<машина>__<сценарий>.json`). Числа относительные: если машина разработки не целевое железо, абсолютные цели меряются на целевом.
+- Имя машины — `HARNESS_MACHINE_ID`, если переменная задана. Иначе на macOS берётся `LocalHostName` (`scutil`): сетевой hostname там зависит от DHCP и VPN и может стать IP-адресом. На других ОС — hostname.
 - `--accept` не примет регрессию без `--allow-regression`, а этот флаг подтверждает человек.
 - GPU-время на Metal (Godot 4.7.1) всегда 0, поэтому вердикт строится по времени кадра.
 
@@ -192,7 +194,7 @@ python3 /path/to/godot-harness/harness.py install ~/Projects/old-game --godot-di
 | `AGENTS.md` и `CLAUDE.md` | секция между маркерами `<!-- godot-harness:start/end -->` заменяется или добавляется |
 | `.claude/settings.json` | хуки и разрешения добавляются к существующим |
 | `project.godot` | настройка дописывает autoload, строгие предупреждения (никогда не понижая) и плагин GdUnit4 |
-| `harness.json` | создаётся с пустым `heavy_dirs`: какие папки убрать из git, решаете вы (в новом проекте по умолчанию `art/` и `game/assets/`) |
+| `harness.json` | создаётся с пустым `heavy_dirs`: какие папки убрать из git, решаете вы (в новом проекте по умолчанию `art/` и `game/assets/`). Если файл уже есть, обновляется `harness_version`, а ключи новой версии добавляются с умолчаниями. Значения проекта не меняются |
 
 Ничего не коммитится — посмотрите дифф. Старый код почти наверняка не пройдёт строгую типизацию: гейт выдаст список, это и есть первая работа.
 
@@ -212,7 +214,7 @@ python3 /path/to/godot-harness/harness.py install ~/Projects/old-game --godot-di
 |---|---|
 | Папка Godot-проекта, код игры, `Rng`, тяжёлые папки, лимит коммита | `harness.json` |
 | Какие сценарии гоняет `--full` и что сверяется дайджестом | `tools/scenarios.json` |
-| Нагрузочный сценарий проекта | свой сценарий с флагами `--steps/--step-seconds/--warmup-seconds` и `perf_step()`; затем `perf.py --scenario <имя>` |
+| Нагрузочный сценарий проекта | свой сценарий с флагами `--steps/--step-seconds/--warmup-seconds` и `perf_step()`; его имя — в `load_scenario` в `harness.json` |
 | Допуски перфа | `tools/perf_thresholds.json` |
 | Безвредные строки лога | `tools/log_allowlist.txt` (каждая с причиной) |
 | Новое правило линтера | `tools/lint_resources.py` + фикстура в `tools/gate_fixtures/` (правило без фикстуры не считается проверенным) |
