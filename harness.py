@@ -189,7 +189,7 @@ def cmd_new(args: argparse.Namespace) -> int:
         return 1
     shutil.copytree(TEMPLATE, target, ignore=shutil.ignore_patterns(
         ".git", ".godot", "artifacts", "versions", ".venv", "__pycache__", "*.pyc", ".DS_Store", "baselines",
-        "harness.py", "README.md"), dirs_exist_ok=True)
+        "harness.py", "README.md", "README.*.md"), dirs_exist_ok=True)
     if args.godot_dir != TEMPLATE_GODOT:
         (target / TEMPLATE_GODOT).rename(target / args.godot_dir)
         for path in (target / ".gitignore",):

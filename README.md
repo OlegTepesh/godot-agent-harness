@@ -1,59 +1,71 @@
 # godot-harness
 
-Агентская обвязка для игр на **Godot 4.7 + строгий GDScript**, где почти весь код пишет ИИ-агент (Claude Code, Codex).
+**English** | [Русский](README.ru.md)
 
-Без Godot-MCP. Вместо него:
+An agent harness for games built with **Godot 4.7 and strict GDScript**, where an AI agent (Claude Code, Codex) writes almost all of the code.
 
-- гейт, который агент не может обойти;
-- собственный харнесс внутри игры: сценарии, сиды, JSON, перф и кадры;
-- обязательный порядок работы.
+It does not use Godot-MCP. Instead it provides:
 
-## Быстрый старт
+- a gate the agent cannot get around;
+- its own in-game harness: scenarios, seeds, JSON, perf and frames;
+- a mandatory workflow.
+
+## Quick start
 
 ```bash
-# новый проект
+# new project
 python3 harness.py new ~/Projects/my-game --name "My Game"
 
-# существующий проект или обновление обвязки
-python3 harness.py install ~/Projects/old-game --godot-dir game   # --godot-dir . если project.godot в корне
+# existing project, or upgrading the harness
+python3 harness.py install ~/Projects/old-game --godot-dir game   # --godot-dir . if project.godot is at the root
 ```
 
-После установки:
+After installing:
 
 ```bash
-tools/py tools/gate.py --accept-digests      # эталоны сценариев (откроется окно)
-tools/py tools/perf.py --repeat 3 --accept   # базовая линия перфа этой машины
+tools/py tools/gate.py --accept-digests      # scenario reference digests (opens a window)
+tools/py tools/perf.py --repeat 3 --accept   # perf baseline for this machine
 ```
 
-Затем заполните шапку `AGENTS.md` и перезапустите Claude Code в папке проекта.
+Then fill in the header of `AGENTS.md` and restart Claude Code in the project folder.
 
-## Что внутри
+## What's inside
 
-- **Замок.**
-  - Stop-хук: пока гейт красный, ход не заканчивается.
-  - Храповик: защищённые файлы гейта нельзя трогать при красном гейте.
-  - Проверка каждой правки и git pre-commit для Codex.
-- **Честность проверок.** Вердикт берётся из лога, а не из кода выхода. Самотест на 11 сломанных примерах. Сценарии обязаны доказать, что игра работала.
-- **Глаза.** Харнесс по флагам `--scenario/--seed`, перф против базовой линии с полом FPS, Movie Maker с контактным листом для субагента-ревьюера.
-- **Память и процесс.** `AGENTS.md`, `docs/flow.md`, справочник ловушек Godot 4.7, журнал решений, навыки `/feature /perf-check /capture /review /version`.
-- **Версии тяжёлых файлов** без Git LFS: снимки `vX.Y_slug` в хранилище без дублей.
+- **Lock.**
+  - Stop hook: the turn cannot end while the gate is red.
+  - Ratchet: the gate's protected files cannot be touched while the gate is red.
+  - Every edit is checked, and a git pre-commit hook covers Codex.
+- **Honest checks.**
+  - The verdict comes from the log, not the exit code.
+  - A self-test runs 11 deliberately broken examples.
+  - Scenarios must prove the game actually ran.
+- **Eyes.**
+  - The harness runs from `--scenario/--seed` flags.
+  - Perf is compared to a baseline, with an FPS floor.
+  - Movie Maker produces a contact sheet for a reviewer subagent.
+- **Memory and process.**
+  - `AGENTS.md`, `docs/flow.md`, a reference of Godot 4.7 pitfalls and a decision log.
+  - Skills: `/feature`, `/perf-check`, `/capture`, `/review`, `/version`.
+- **Versions of heavy files without Git LFS.** `vX.Y_slug` snapshots in a deduplicated store.
 
-## Документация
+## Documentation
 
-| Файл | О чём |
+The detailed docs are in Russian for now.
+
+| File | Contents |
 |---|---|
-| [docs/harness.md](docs/harness.md) | устройство, установка, настройка под проект |
-| [docs/flow.md](docs/flow.md) | порядок работы агента |
-| [docs/godot47.md](docs/godot47.md) | справочник и ловушки Godot 4.7, как писать сценарий |
-| [docs/why-not-mcp.md](docs/why-not-mcp.md) | почему так, а не через MCP |
+| [docs/harness.md](docs/harness.md) | design, installation, per-project setup |
+| [docs/flow.md](docs/flow.md) | the agent workflow |
+| [docs/godot47.md](docs/godot47.md) | Godot 4.7 reference and pitfalls, how to write a scenario |
+| [docs/why-not-mcp.md](docs/why-not-mcp.md) | why this approach and not MCP |
 
-## Требования
+## Requirements
 
-- Godot 4.7.x (без .NET);
+- Godot 4.7.x (no .NET);
 - Python 3.10+;
 - git;
-- Claude Code (Codex — по желанию).
+- Claude Code (Codex is optional).
 
-Проверено на macOS, Godot 4.7.1, GdUnit4 6.2.2.
+Tested on macOS with Godot 4.7.1 and GdUnit4 6.2.2.
 
-Шаблон сам является рабочим Godot-проектом: папка `game/` с заглушкой главной сцены. Обвязку правят здесь, а в проекты разносят командой `harness.py install`.
+The template is itself a working Godot project: the `game/` folder holds a placeholder main scene. Change the harness here, then carry it into projects with `harness.py install`.
