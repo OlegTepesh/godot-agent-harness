@@ -4,6 +4,8 @@ against Godot 3 API.
 
 - Protected files (common.PROTECTED, lowering warnings in project.godot): denied while the
   gate is red ("ratchet": fix the code, not the check), confirmed by the human while it is green.
+  An Edit/Write that only tightens scenarios.json or perf_thresholds.json passes silently: the
+  ratchet stops weakening, not new checks.
 - Godot 3 tokens in new .gd content: denied with the Godot 4 replacement.
 - Bash: no --no-verify / hooksPath changes, no raw Godot binary (use tools/godot.py),
   writes to protected paths as above, baseline/test-count accepts need the human.
@@ -16,6 +18,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 from common import PROTECTED, ROOT, gate_is_red, godot3_issues, in_godot, is_protected, rel
 
@@ -31,6 +34,11 @@ _ACCEPT = re.compile(r"--accept-digests|--accept-test-count|--allow-regression")
 # Turning the gate on (or reading the setting) is fine; any other hooksPath change switches it off.
 _HOOKS_PATH_OK = re.compile(r"core\.hooksPath\s+['\"]?tools/githooks/?['\"]?(\s|[;&|]|$)|--get\b[^;&|]*core\.hooksPath",
                             re.IGNORECASE)
+# Protected files whose edits are judged by direction: tightening passes, anything else goes to the human.
+SCENARIOS_FILE = "tools/scenarios.json"
+THRESHOLDS_FILE = "tools/perf_thresholds.json"
+# perf_thresholds.json: -1 — stricter when lower, +1 — stricter when higher. Other keys always ask.
+_THRESHOLD_DIRECTION = {"regression_pct": -1, "p99_warn_pct": -1, "floor_fps": 1}
 
 
 def decision(kind: str, reason: str) -> dict:
@@ -54,6 +62,74 @@ def _lowered_warnings(old_text: str, new_text: str) -> list[str]:
     return [k for k, v in old.items() if new.get(k, -1) < v]
 
 
+def _text_after_edit(tool_name: str, tool_input: dict, current: str) -> str | None:
+    """Whole file after an Edit/MultiEdit/Write, or None when the edit cannot be applied unambiguously."""
+    if tool_name == "Write":
+        content = tool_input.get("content")
+        return content if isinstance(content, str) else None
+    text = current
+    edits = tool_input.get("edits") if tool_name == "MultiEdit" else [tool_input]
+    for edit in edits or [None]:
+        if not isinstance(edit, dict):
+            return None
+        old, new = edit.get("old_string"), edit.get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str) or not old or old not in text:
+            return None
+        if edit.get("replace_all"):
+            text = text.replace(old, new)
+        elif text.count(old) == 1:
+            text = text.replace(old, new, 1)
+        else:
+            return None
+    return text
+
+
+def _extends(new: Any, old: dict) -> bool:
+    """A scenarios.json entry that keeps the old one and may add seeds or switch the digest on."""
+    if not isinstance(new, dict):
+        return False
+    same = all(new.get(key) == old.get(key) for key in (new.keys() | old.keys()) - {"seeds", "digest"})
+    return (same and set(new.get("seeds", [])) >= set(old.get("seeds", []))
+            and bool(new.get("digest")) >= bool(old.get("digest")))
+
+
+def _scenarios_tightened(old: dict, new: dict) -> bool:
+    """Only additions: new scenarios, new seeds, digest switched on. Every old entry survives."""
+    groups = ("headless", "window")
+    if {k: v for k, v in old.items() if k not in groups} != {k: v for k, v in new.items() if k not in groups}:
+        return False
+    return all(any(_extends(entry, old_entry) for entry in new.get(group, []))
+               for group in groups for old_entry in old.get(group, []))
+
+
+def _thresholds_tightened(old: dict, new: dict) -> bool:
+    for key in old.keys() | new.keys():
+        before, after = old.get(key), new.get(key)
+        if before == after:
+            continue
+        direction = _THRESHOLD_DIRECTION.get(key)
+        numbers = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (before, after))
+        if direction is None or not numbers or (after - before) * direction < 0:
+            return False
+    return True
+
+
+def _only_tightens(tool_name: str, tool_input: dict, path: str) -> bool:
+    """True when the edit of scenarios.json / perf_thresholds.json makes the gate only stricter."""
+    judge = {SCENARIOS_FILE: _scenarios_tightened, THRESHOLDS_FILE: _thresholds_tightened}.get(path)
+    if judge is None:
+        return False
+    try:
+        current = (ROOT / path).read_text(encoding="utf-8")
+        after = _text_after_edit(tool_name, tool_input, current)
+        if after is None:
+            return False
+        old, new = json.loads(current), json.loads(after)
+        return isinstance(old, dict) and isinstance(new, dict) and judge(old, new)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def _new_texts(tool_input: dict) -> list[str]:
     texts = [tool_input.get("content"), tool_input.get("new_string")]
     texts += [e.get("new_string") for e in tool_input.get("edits", []) if isinstance(e, dict)]
@@ -66,6 +142,8 @@ def check_file_edit(tool_name: str, tool_input: dict) -> dict | None:
         return None
     path = rel(raw_path)
     if is_protected(path):
+        if _only_tightens(tool_name, tool_input, path):
+            return None
         return _protected_decision(f"Файл {path}")
     if path == PROJECT_FILE:
         if tool_name == "Write":
