@@ -18,7 +18,8 @@ Two Movie Maker traps are handled here:
   that size to --resolution; the project's own override.cfg is kept and restored, and a section
   left by a killed run is removed on the next one.
 - macOS does not draw a window covered by other windows, and Movie Maker keeps writing the last
-  drawn frame. The window is opened always on top, and runs of identical frames are reported.
+  drawn frame. The window is opened always on top, and runs of identical frames lasting a second
+  or more are reported.
 """
 from __future__ import annotations
 
@@ -144,7 +145,7 @@ def main() -> int:
 
     with Image.open(frames[0]) as first:
         frame_size = first.size
-    frozen = frozen_runs(frames, max(3, args.fps // 2))
+    frozen = frozen_runs(frames, max(3, args.fps))  # a shorter still is normal: nothing has entered the frame yet
     marks = [(int(f), label) for f, label in _MARK.findall(result.output)]
     sheet_src = run_dir / "picked"
     sheet_src.mkdir()
