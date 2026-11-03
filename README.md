@@ -23,7 +23,7 @@ python3 harness.py install ~/Projects/old-game --godot-dir game   # --godot-dir 
 After installing:
 
 ```bash
-tools/py tools/gate.py --accept-digests      # scenario reference digests (opens a window)
+tools/py tools/gate.py --accept-new-digests  # scenario reference digests (opens a window)
 tools/py tools/perf.py --repeat 3 --accept   # perf baseline for this machine
 ```
 
@@ -34,6 +34,7 @@ Then fill in the header of `AGENTS.md` and restart Claude Code in the project fo
 - **Lock.**
   - Stop hook: the turn cannot end while the gate is red.
   - Ratchet: the gate's protected files cannot be touched while the gate is red.
+  - Gate reviewer: while the gate is green, an edit of a protected file is judged by Codex, called by the hook; a weakening goes to the human, what passes is journaled in `docs/gate-changes.md`.
   - Every edit is checked, and a git pre-commit hook covers Codex.
 - **Honest checks.**
   - The verdict comes from the log, not the exit code.

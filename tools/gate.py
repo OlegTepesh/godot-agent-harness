@@ -7,6 +7,8 @@
   tools/py tools/gate.py --self-test         every broken fixture in tools/gate_fixtures must turn red
   tools/py tools/gate.py --fast --hook=stop  Claude Code Stop hook protocol: exit 2 blocks the turn
   tools/py tools/gate.py --accept-digests    store current scenario digests as reference (human confirms)
+  tools/py tools/gate.py --accept-new-digests  store digests only where a scenario has none yet; a changed
+                                             one stays red (only tightens the gate: no human needed)
   tools/py tools/gate.py --accept-test-count accept a smaller number of tests (human confirms)
 
 Exit codes: 0 green, 1 red, 3 infrastructure failure (no Godot, timeout).
@@ -253,7 +255,8 @@ def _digest_key(name: str, seed: int, args: list[str]) -> str:
 
 
 @_timed
-def step_scenarios(accept_digests: bool = False) -> Step:
+def step_scenarios(accept_digests: str = "") -> Step:
+    """accept_digests: "" compares, "all" stores every digest, "new" stores only missing ones."""
     config = read_json(SCENARIOS, {})
     digests = read_json(DIGESTS, {})
     step = Step("scenarios", True)
@@ -270,15 +273,16 @@ def step_scenarios(accept_digests: bool = False) -> Step:
                 continue
             if entry.get("digest"):
                 key, digest = _digest_key(name, seed, args), state.get("digest", "")
-                if accept_digests:
+                if accept_digests == "all" or (accept_digests == "new" and key not in digests):
                     digests[key] = digest
                 elif key not in digests:
                     step.ok = False
-                    step.lines.append(f"{label}: нет эталона дайджеста — tools/py tools/gate.py --accept-digests")
+                    step.lines.append(f"{label}: нет эталона дайджеста — tools/py tools/gate.py --accept-new-digests")
                 elif digests[key] != digest:
                     step.ok = False
                     step.lines.append(f"{label}: дайджест изменился ({digests[key]} → {digest}). Поведение при том же "
-                                      "сиде стало другим. Намеренно (баланс, правила) — --accept-digests, иначе это регрессия")
+                                      "сиде стало другим. Намеренно (баланс, правила) — --accept-digests (подтверждает "
+                                      "человек), иначе это регрессия")
     if accept_digests:
         write_json(DIGESTS, digests)
     step.info = f"{runs} прогонов"
@@ -383,7 +387,7 @@ def run_fast(use_cache: bool = True) -> GateResult:
     return result
 
 
-def run_full(accept_digests: bool = False) -> GateResult:
+def run_full(accept_digests: str = "") -> GateResult:
     started = time.monotonic()
     fast = run_fast(use_cache=False)
     steps = list(fast.steps)
@@ -440,6 +444,7 @@ def main() -> int:
     mode.add_argument("--full", action="store_true")
     mode.add_argument("--self-test", action="store_true")
     mode.add_argument("--accept-digests", action="store_true")
+    mode.add_argument("--accept-new-digests", action="store_true")
     mode.add_argument("--accept-test-count", action="store_true")
     parser.add_argument("--hook", choices=["stop"], help="speak the Claude Code hook protocol")
     parser.add_argument("--no-cache", action="store_true", help="--fast: run even if nothing changed")
@@ -461,8 +466,11 @@ def main() -> int:
         started = time.monotonic()
         result = GateResult("self-test", [step_self_test()], 0.0)
         result.duration_s = time.monotonic() - started
+    elif options.accept_new_digests:
+        result = run_full(accept_digests="new")
+        result.mode = "accept-new-digests"
     else:
-        result = run_full(accept_digests=True)
+        result = run_full(accept_digests="all")
         result.mode = "accept-digests"
 
     _record(result)
