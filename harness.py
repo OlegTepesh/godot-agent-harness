@@ -8,8 +8,9 @@ new      Copy the template into an empty folder, set the project name, run setup
          first commit.
 install  Add the harness to an existing repository, or upgrade it (run again after updating
          godot-harness). Harness-owned files are overwritten; project-owned files are created only
-         when missing; AGENTS.md, CLAUDE.md, .gitignore and .claude/settings.json are merged
-         (the harness section between <!-- godot-harness:start/end --> markers is replaced);
+         when missing; AGENTS.md, CLAUDE.md, docs/godot47.md, .gitignore and .claude/settings.json are
+         merged (the harness section between <!-- godot-harness:start/end --> markers is replaced, the
+         project's text around it is kept);
          project.godot is patched by tools/harness_setup.py. Nothing is committed.
 """
 from __future__ import annotations
@@ -36,7 +37,7 @@ HARNESS_OWNED = (
     "tools/lint_resources.py", "tools/perf.py", "tools/capture.py", "tools/snapshot.py",
     "tools/precommit.py", "tools/harness_setup.py", "tools/contact_sheet.py", "tools/py", "tools/.gdignore",
     "tools/githooks/", "tools/gate_fixtures/",
-    "docs/flow.md", "docs/godot47.md", "docs/why-not-mcp.md", "docs/harness.md",
+    "docs/flow.md", "docs/why-not-mcp.md", "docs/harness.md",
     ".claude/agents/explorer.md", ".claude/agents/visual-reviewer.md", ".claude/agents/reviewer.md",
     ".claude/skills/feature/", ".claude/skills/perf-check/", ".claude/skills/capture/",
     ".claude/skills/review/", ".claude/skills/version/", ".claude/settings.local.example.json",
@@ -51,6 +52,9 @@ PROJECT_OWNED = (
     "tools/scenarios.json", "tools/perf_thresholds.json", "tools/log_allowlist.txt",
     "docs/decisions.md", "game/addons/gdUnit4/",
 )
+# The Godot reference: the harness section between the markers is replaced, the project's pitfalls below
+# it are kept (merge_reference).
+REFERENCE = "docs/godot47.md"
 
 
 def norm(godot_dir: str) -> str:
@@ -104,6 +108,43 @@ def merge_marked(dest: Path, template_text: str, header_lines: tuple[str, ...] =
         text = "\n".join(missing) + "\n" + text
     dest.write_text(text, encoding="utf-8")
     return result
+
+
+def template_history_lines(path: str) -> set[str]:
+    """Every line the template's file has had in any version (git history), so that the harness text of
+    an older version is not mistaken for a project's addition. Without git: the current file only."""
+    lines = set((TEMPLATE / path).read_text(encoding="utf-8").splitlines())
+    try:
+        revisions = subprocess.run(["git", "-C", str(TEMPLATE), "log", "--format=%H", "--", path],
+                                   capture_output=True, text=True, timeout=30, check=True).stdout.split()
+        for revision in revisions:
+            old = subprocess.run(["git", "-C", str(TEMPLATE), "show", f"{revision}:{path}"],
+                                 capture_output=True, text=True, timeout=30)
+            if old.returncode == 0:
+                lines.update(old.stdout.splitlines())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return lines
+
+
+def merge_reference(dest: Path, template_text: str) -> str:
+    """docs/godot47.md: the harness section between the markers is replaced, the project section below it
+    is kept. Up to godot-harness 1.3.0 the file had no markers and was overwritten whole, so a project's
+    additions sit among the harness lines: every non-empty line that no template version ever had moves
+    to the project section. Nothing the project found is lost."""
+    if not dest.exists():
+        return merge_marked(dest, template_text)
+    text = dest.read_text(encoding="utf-8")
+    if START in text and END in text:
+        return merge_marked(dest, template_text)
+    known = template_history_lines(REFERENCE)
+    moved = [line for line in text.splitlines() if line.strip() and line not in known]
+    merged = template_text.rstrip("\n") + "\n"
+    if moved:
+        merged += "\n" + "\n".join(moved) + "\n"
+    dest.write_text(merged, encoding="utf-8")
+    return "разметка добавлена" + (
+        f"; в «Ловушки проекта» перенесено строк: {len(moved)} — проверьте их" if moved else "")
 
 
 def merge_settings(dest: Path) -> str:
@@ -175,6 +216,8 @@ def install(target: Path, godot_dir: str) -> list[str]:
     claude = (TEMPLATE / "CLAUDE.md").read_text(encoding="utf-8")
     report.append(f"AGENTS.md: {merge_marked(target / 'AGENTS.md', agents)}")
     report.append(f"CLAUDE.md: {merge_marked(target / 'CLAUDE.md', claude, ('@AGENTS.md', '@docs/flow.md'))}")
+    reference = (TEMPLATE / REFERENCE).read_text(encoding="utf-8")
+    report.append(f"{REFERENCE}: {merge_reference(target / REFERENCE, reference)}")
     report.append(f".claude/settings.json: {merge_settings(target / '.claude/settings.json')}")
     return report
 
