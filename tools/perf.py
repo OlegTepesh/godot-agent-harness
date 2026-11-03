@@ -36,6 +36,9 @@ from common import ARTIFACTS, BASELINES, LOAD_SCENARIO, TOOLS, read_json, rel, w
 THRESHOLDS = TOOLS / "perf_thresholds.json"
 DEFAULT_STEPS = "300,600,1000,1500,2000,3000"
 RESOLUTION = "1280x720"
+# A stall: a frame longer than this many medians of its step. Informational only, not a verdict:
+# percentiles hide one-off spikes (a path search, a load, a GC pause) that the player still sees.
+STALL_FACTOR = 3.0
 
 
 def percentile(values: list[float], q: float) -> float:
@@ -81,6 +84,9 @@ def step_stats(step: dict) -> dict:
         "systems_p95": {name: percentile(v, 95) for name, v in step.get("systems", {}).items()},
     }
     stats["fps_at_p95"] = 1000.0 / stats["frame_p95"] if stats["frame_p95"] > 0 else 0.0
+    # float, so merge_runs takes the median across repeats like the other numbers
+    stats["frame_max"] = float(max(frame)) if frame else 0.0
+    stats["stalls"] = float(sum(1 for v in frame if v > STALL_FACTOR * stats["frame_p50"])) if frame else 0.0
     return stats
 
 
@@ -153,7 +159,8 @@ def judge(current: dict[str, dict], baseline: dict[str, dict] | None, limits: di
 
 
 def table(current: dict[str, dict], baseline: dict[str, dict] | None) -> str:
-    header = f"{'ступень':<9}{'кадр p50/p95/p99, мс':>24}{'FPS@p95':>9}{'GPU p95':>9}{'draw':>7}{'Δp95':>8}  системы p95, мс"
+    header = (f"{'ступень':<9}{'кадр p50/p95/p99, мс':>24}{'макс':>8}{'подвис':>8}{'FPS@p95':>9}{'GPU p95':>9}"
+              f"{'draw':>7}{'Δp95':>8}  системы p95, мс")
     rows = [header]
     for label, s in current.items():
         base = (baseline or {}).get(label)
@@ -161,6 +168,7 @@ def table(current: dict[str, dict], baseline: dict[str, dict] | None) -> str:
         gpu = f"{s['gpu_p95']:.2f}" if s["gpu_p95"] is not None else "н/д"
         systems = ", ".join(f"{k} {v:.2f}" for k, v in s["systems_p95"].items())
         rows.append(f"{label:<9}{s['frame_p50']:>8.2f}/{s['frame_p95']:.2f}/{s['frame_p99']:<7.2f}"
+                    f"{s['frame_max']:>8.1f}{s['stalls']:>8.0f}"
                     f"{s['fps_at_p95']:>9.0f}{gpu:>9}{s['draw_calls_p95']:>7.0f}{delta:>8}  {systems}")
     return "\n".join(rows)
 
