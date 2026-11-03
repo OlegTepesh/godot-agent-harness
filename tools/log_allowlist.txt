@@ -1,6 +1,6 @@
 # Known-harmless lines in Godot output. One regex per line, matched against the message after
 # "ERROR: " / "WARNING: ". Every entry needs a reason after "  #". Adding a line is a gate change:
-# guard.py asks the human first.
+# guard.py asks the gate reviewer (Codex) or the human first.
 
 The remote port number must be between 1 and 65535  # GdUnit4 runner passes --remote-debug tcp://127.0.0.1:0 on purpose, so a parse error cannot drop into the interactive debug> prompt
 Remote Debugger: Unable to connect to host '127\.0\.0\.1:0'  # same GdUnit4 trick, second line

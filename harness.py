@@ -36,6 +36,7 @@ HARNESS_OWNED = (
     "tools/common.py", "tools/godot.py", "tools/gate.py", "tools/check_file.py", "tools/guard.py",
     "tools/lint_resources.py", "tools/perf.py", "tools/capture.py", "tools/snapshot.py",
     "tools/precommit.py", "tools/harness_setup.py", "tools/contact_sheet.py", "tools/py", "tools/.gdignore",
+    "tools/gate_reviewer.py", "tools/gate_reviewer.md", "tools/gate_reviewer_fixtures.json",
     "tools/githooks/", "tools/gate_fixtures/",
     "docs/flow.md", "docs/why-not-mcp.md", "docs/harness.md",
     ".claude/agents/explorer.md", ".claude/agents/visual-reviewer.md", ".claude/agents/reviewer.md",
@@ -161,6 +162,13 @@ def merge_settings(dest: Path) -> str:
         for entry in entries:
             if not any(h["command"] in commands for h in entry["hooks"]):
                 existing.append(entry)
+        # A hook the project already has keeps its settings, but its timeout grows to the template's:
+        # a newer harness may need longer (guard.py calling the gate reviewer).
+        timeouts = {h["command"]: h["timeout"] for e in entries for h in e["hooks"] if "timeout" in h}
+        for hook in (h for e in existing for h in e.get("hooks", [])):
+            needed = timeouts.get(hook.get("command"))
+            if needed is not None and hook.get("timeout", 0) < needed:
+                hook["timeout"] = needed
     permissions = current.setdefault("permissions", {})
     for kind, rules in template["permissions"].items():
         merged = permissions.setdefault(kind, [])

@@ -29,6 +29,9 @@ _DEFAULTS: dict[str, Any] = {
     "heavy_dirs": ["art", "game/assets"],
     "max_commit_mb": 5,
     "load_scenario": "perf_probe",
+    # Who judges a protected-file edit that does not only tighten the gate: "codex" (the gate reviewer,
+    # tools/gate_reviewer.py) or "off" (the human). Without Codex the human is asked anyway.
+    "gate_reviewer": "off",
 }
 
 
@@ -54,6 +57,7 @@ RNG_OWNER: str = CONFIG["rng_owner"]  # relative to the Godot project
 HEAVY_DIRS: tuple[str, ...] = tuple(CONFIG["heavy_dirs"])
 MAX_COMMIT_MB: float = float(CONFIG["max_commit_mb"])
 LOAD_SCENARIO: str = CONFIG["load_scenario"]  # the project's load scenario; perf_probe until it has one
+GATE_REVIEWER: str = CONFIG["gate_reviewer"]
 GODOT_BIN = os.environ.get("GODOT_BIN") or CONFIG["godot_bin"] or _default_godot_bin()
 
 
@@ -63,9 +67,10 @@ def in_godot(path: str) -> str:
     return f"{GODOT_DIR}/{path}" if GODOT_DIR else path
 
 
-# Files the agent must not weaken. While the gate is red, edits are denied (ratchet);
-# while it is green, the human confirms them. Paths are relative to ROOT; a trailing "/"
-# protects a whole directory.
+# Files the agent must not weaken. While the gate is red, edits are denied (ratchet). While it is
+# green, an edit that only tightens the gate passes (guard.py), any other goes to the gate reviewer
+# (tools/gate_reviewer.py) or to the human. Paths are relative to ROOT; a trailing "/" protects a
+# whole directory.
 PROTECTED = (
     "harness.json",
     "tools/common.py",
@@ -75,6 +80,9 @@ PROTECTED = (
     "tools/guard.py",
     "tools/lint_resources.py",
     "tools/perf.py",
+    "tools/gate_reviewer.py",
+    "tools/gate_reviewer.md",
+    "tools/gate_reviewer_fixtures.json",
     "tools/scenarios.json",
     "tools/perf_thresholds.json",
     "tools/log_allowlist.txt",
@@ -82,10 +90,25 @@ PROTECTED = (
     "tools/baselines/",
     "tools/githooks/",
     ".claude/settings.json",
+    "docs/gate-changes.md",
     in_godot("harness/harness.gd"),
     in_godot("harness/harness_scenario.gd"),
     in_godot("harness/harness_perf.gd"),
     in_godot("harness/check_all.gd"),
+)
+# Protected files the gate reviewer never judges: the protection itself (this list, the guard, the
+# reviewer, its prompt and checks, the hooks), the project settings, the measured baselines and the
+# reviewer's own journal. Otherwise the agent could switch its reviewer off through the reviewer.
+HUMAN_ONLY = (
+    "harness.json",
+    "tools/common.py",
+    "tools/guard.py",
+    "tools/gate_reviewer.py",
+    "tools/gate_reviewer.md",
+    "tools/gate_reviewer_fixtures.json",
+    "tools/baselines/",
+    ".claude/settings.json",
+    "docs/gate-changes.md",
 )
 
 # Godot 3 API that models still write for Godot 4. (regex, replacement hint)
@@ -175,8 +198,16 @@ def path_to_res(path: Path, game: Path = GAME) -> str:
     return "res://" + path.resolve().relative_to(game.resolve()).as_posix()
 
 
+def _listed(relpath: str, paths: tuple[str, ...]) -> bool:
+    return any(relpath == p or (p.endswith("/") and relpath.startswith(p)) for p in paths)
+
+
 def is_protected(relpath: str) -> bool:
-    return any(relpath == p or (p.endswith("/") and relpath.startswith(p)) for p in PROTECTED)
+    return _listed(relpath, PROTECTED)
+
+
+def is_human_only(relpath: str) -> bool:
+    return _listed(relpath, HUMAN_ONLY)
 
 
 def code_only(line: str) -> str:

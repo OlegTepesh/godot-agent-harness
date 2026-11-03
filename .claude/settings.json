@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/tools/py \"$CLAUDE_PROJECT_DIR\"/tools/guard.py",
-            "timeout": 10
+            "timeout": 200
           }
         ]
       }

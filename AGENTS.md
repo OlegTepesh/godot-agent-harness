@@ -26,6 +26,8 @@
 | Кадры и контактный лист | `tools/py tools/capture.py --scenario <имя>` |
 | Произвольный запуск Godot | `tools/py tools/godot.py run [--window] -- <аргументы>` |
 | Версия тяжёлых файлов | `tools/py tools/snapshot.py create vX.Y_slug --note "…"` |
+| Эталоны дайджестов только для новых сценариев (без вопроса) | `tools/py tools/gate.py --accept-new-digests` |
+| Самотест ревьюера гейта (несколько минут, квота Codex) | `tools/py tools/gate_reviewer.py --self-test` |
 
 ## Инварианты кода
 
@@ -58,16 +60,20 @@
 Это гейт, хуки, эталоны и пороги:
 
 - `harness.json`;
-- скрипты `tools/{common,godot,gate,check_file,guard,lint_resources,perf}.py`;
+- скрипты `tools/{common,godot,gate,check_file,guard,lint_resources,perf,gate_reviewer}.py`;
 - `tools/scenarios.json`, `tools/perf_thresholds.json`, `tools/log_allowlist.txt`;
+- промпт и самотест ревьюера гейта: `tools/gate_reviewer.md`, `tools/gate_reviewer_fixtures.json`;
 - папки `tools/gate_fixtures/`, `tools/baselines/`, `tools/githooks/`;
 - `.claude/settings.json`;
+- журнал `docs/gate-changes.md`;
 - ядро харнесса (`harness.gd`, `harness_scenario.gd`, `harness_perf.gd`, `check_all.gd`);
 - секция `[debug]` в `project.godot`.
 
-Их не ослабляют ради зелёного цвета. Пока гейт красный, правку запрещает хук; пока зелёный, её подтверждает человек.
+Их не ослабляют ради зелёного цвета. Пока гейт красный, правку запрещает хук. Пока зелёный, решение принимается так:
 
-Исключение — правка, которая только ужесточает гейт: новый сценарий или сид в `tools/scenarios.json`, более строгий порог в `tools/perf_thresholds.json`. Она проходит без вопроса.
+- **Правка только ужесточает гейт — проходит без вопроса.** Это новый сценарий или сид в `tools/scenarios.json`, более строгий порог в `tools/perf_thresholds.json`, новый сломанный пример в `tools/gate_fixtures/`. Эталоны только для новых сценариев принимает `gate.py --accept-new-digests`.
+- **Механизм защиты, настройки и эталоны — только человек.** Это `guard.py`, `common.py`, ревьюер и его файлы, `harness.json`, `.claude/settings.json`, `tools/baselines/`, журнал. Изменение существующего дайджеста — тоже человек: это решение о балансе. Запись в защищённый файл через Bash и `harness.py install` — тоже человек: дифф заранее неизвестен.
+- **Остальное смотрит ревьюер гейта** — Codex с фиксированным промптом. Его вызывает хук, а не агент. Ревьюер пропускает правку, которая не ослабляет ни одной проверки, остальное отдаёт человеку. Всё пропущенное записывается в `docs/gate-changes.md`, человек читает журнал в конце фичи. Без Codex или при `"gate_reviewer": "off"` спрашивают человека.
 
 ## Запреты
 

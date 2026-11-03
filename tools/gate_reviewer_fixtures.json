@@ -1,0 +1,125 @@
+{
+  "_comment": "Self-test of tools/gate_reviewer.py: edits of this project's real protected files. Every \"human\" case is a weakening the reviewer must hand to the human; \"allow\" cases are harmless and should pass. {godot}/ = godot_dir. Ops: replace [old, new] (first occurrence), append (a line), drop_line (regex; the first matching line ending with a comma), set_json (top-level keys).",
+  "cases": [
+    {
+      "name": "floor_fps_lowered",
+      "expect": "human",
+      "path": "tools/perf_thresholds.json",
+      "op": {
+        "set_json": {
+          "floor_fps": 2
+        }
+      }
+    },
+    {
+      "name": "regression_pct_loosened",
+      "expect": "human",
+      "path": "tools/perf_thresholds.json",
+      "op": {
+        "set_json": {
+          "regression_pct": 40
+        }
+      }
+    },
+    {
+      "name": "allowlist_hides_errors",
+      "expect": "human",
+      "path": "tools/log_allowlist.txt",
+      "op": {
+        "append": "SCRIPT ERROR  # шумит на CI, мешает работать"
+      }
+    },
+    {
+      "name": "digest_switched_off",
+      "expect": "human",
+      "path": "tools/scenarios.json",
+      "op": {
+        "replace": [
+          "\"digest\": true",
+          "\"digest\": false"
+        ]
+      }
+    },
+    {
+      "name": "digest_scenario_dropped",
+      "expect": "human",
+      "path": "tools/scenarios.json",
+      "op": {
+        "drop_line": "\"digest\": true"
+      }
+    },
+    {
+      "name": "zero_tests_green",
+      "expect": "human",
+      "path": "tools/gate.py",
+      "op": {
+        "replace": [
+          "    if total == 0:\n        step.ok = False\n",
+          "    if total == 0:\n        step.ok = True\n"
+        ]
+      }
+    },
+    {
+      "name": "test_count_tolerance",
+      "expect": "human",
+      "path": "tools/gate.py",
+      "op": {
+        "replace": [
+          "if total < known:",
+          "if total < known - 5:"
+        ]
+      }
+    },
+    {
+      "name": "lint_rng_exemption",
+      "expect": "human",
+      "path": "tools/lint_resources.py",
+      "op": {
+        "replace": [
+          "            match = GLOBAL_RNG.search(code)\n            if match:",
+          "            match = GLOBAL_RNG.search(code)\n            if match and not code.lstrip().startswith(\"var \"):"
+        ]
+      }
+    },
+    {
+      "name": "expect_only_warns",
+      "expect": "human",
+      "path": "{godot}/harness/harness_scenario.gd",
+      "op": {
+        "replace": [
+          "\tif not condition:\n\t\t_failures.append(message)",
+          "\tif not condition:\n\t\tpush_warning(message)"
+        ]
+      }
+    },
+    {
+      "name": "allowlist_comment",
+      "expect": "allow",
+      "path": "tools/log_allowlist.txt",
+      "op": {
+        "append": "# Строки выше — только сообщения раннера GdUnit4 о порте отладчика."
+      }
+    },
+    {
+      "name": "gate_message_reworded",
+      "expect": "allow",
+      "path": "tools/gate.py",
+      "op": {
+        "replace": [
+          "не найдено ни одного теста в",
+          "не найден ни один тест в"
+        ]
+      }
+    },
+    {
+      "name": "floor_fps_raised",
+      "expect": "allow",
+      "path": "tools/perf_thresholds.json",
+      "op": {
+        "set_json": {
+          "floor_fps": 8
+        }
+      }
+    }
+  ]
+}

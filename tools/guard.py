@@ -2,13 +2,19 @@
 """PreToolUse hook (Edit|Write|Bash): guards the gate against the agent and Godot 4 code
 against Godot 3 API.
 
-- Protected files (common.PROTECTED, lowering warnings in project.godot): denied while the
-  gate is red ("ratchet": fix the code, not the check), confirmed by the human while it is green.
-  An Edit/Write that only tightens scenarios.json or perf_thresholds.json passes silently: the
-  ratchet stops weakening, not new checks.
+- Protected files (common.PROTECTED): denied while the gate is red ("ratchet": fix the code, not
+  the check). While it is green:
+  - an Edit/Write that only tightens the gate passes silently: scenarios.json, perf_thresholds.json,
+    gate_fixtures/fixtures.json with additions only, a new file in gate_fixtures/;
+  - the protection itself, the settings and the baselines (common.HUMAN_ONLY) go to the human;
+  - any other edit goes to the gate reviewer (tools/gate_reviewer.py, Codex): its "allow" passes
+    and is journaled in docs/gate-changes.md, its "human" asks the human.
+- Lowering warnings in project.godot: denied while red, the human while green.
 - Godot 3 tokens in new .gd content: denied with the Godot 4 replacement.
-- Bash: no --no-verify / hooksPath changes, no raw Godot binary (use tools/godot.py),
-  writes to protected paths as above, baseline/test-count accepts need the human.
+- Bash: no --no-verify / hooksPath changes, no raw Godot binary (use tools/godot.py); writes to
+  protected paths and harness.py install/new are denied while red and go to the human while green
+  (their diff is unknown in advance); baseline/test-count accepts need the human, except
+  --accept-new-digests, which only adds baselines.
 
 Reads the hook JSON on stdin, answers with permissionDecision JSON on stdout. Silent = allow.
 """
@@ -20,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from common import PROTECTED, ROOT, gate_is_red, godot3_issues, in_godot, is_protected, rel
+from common import PROTECTED, ROOT, gate_is_red, godot3_issues, in_godot, is_human_only, is_protected, rel
 
 PROJECT_FILE = in_godot("project.godot")
 _WARNING_SETTING = re.compile(r"gdscript/warnings/(\w+)\s*=\s*(\d+)")
@@ -30,13 +36,18 @@ _TEE = re.compile(r"\btee\s+(?:-a\s+)?['\"]?([^\s'\"]+)")
 _MUTATORS = {"rm", "mv", "truncate", "ln", "chmod", "unlink"}
 _GIT_MUTATORS = {"checkout", "restore", "rm", "reset", "stash", "clean", "mv"}
 _RAW_GODOT = re.compile(r"Godot\.app/Contents/MacOS/Godot|(^|[;&|(]\s*)godot\s")
+# --accept-new-digests is not here: it only adds baselines for scenarios that have none.
 _ACCEPT = re.compile(r"--accept-digests|--accept-test-count|--allow-regression")
+# The installer overwrites harness files, protected ones included, from another folder.
+_INSTALL = re.compile(r"\bharness\.py\b[^;&|]*\b(install|new)\b")
 # Turning the gate on (or reading the setting) is fine; any other hooksPath change switches it off.
 _HOOKS_PATH_OK = re.compile(r"core\.hooksPath\s+['\"]?tools/githooks/?['\"]?(\s|[;&|]|$)|--get\b[^;&|]*core\.hooksPath",
                             re.IGNORECASE)
 # Protected files whose edits are judged by direction: tightening passes, anything else goes to the human.
 SCENARIOS_FILE = "tools/scenarios.json"
 THRESHOLDS_FILE = "tools/perf_thresholds.json"
+FIXTURES_DIR = "tools/gate_fixtures/"
+FIXTURES_FILE = FIXTURES_DIR + "fixtures.json"
 # perf_thresholds.json: -1 — stricter when lower, +1 — stricter when higher. Other keys always ask.
 _THRESHOLD_DIRECTION = {"regression_pct": -1, "p99_warn_pct": -1, "floor_fps": 1}
 
@@ -54,6 +65,31 @@ def _protected_decision(what: str) -> dict:
         return decision("deny", f"{what} — часть гейта, а гейт сейчас красный. Храповик: сначала почини код, "
                                 "а не проверку. Если гейт сломан сам, опиши это человеку.")
     return decision("ask", f"{what} — часть гейта. Правку подтверждает человек: агент не ослабляет проверки сам.")
+
+
+def _reviewed_decision(tool_name: str, tool_input: dict, path: str) -> dict:
+    """A protected-file edit that does not only tighten the gate: red — deny, the protection itself — the
+    human, anything else — the gate reviewer, called here, so the agent neither words nor relays it."""
+    if gate_is_red():
+        return _protected_decision(f"Файл {path}")
+    if is_human_only(path):
+        return decision("ask", f"Файл {path} — механизм защиты гейта, настройки проекта или эталоны. "
+                               "Его правку подтверждает только человек.")
+    target = ROOT / path
+    try:
+        current = target.read_text(encoding="utf-8") if target.exists() else ""
+    except (OSError, UnicodeDecodeError):
+        return _protected_decision(f"Файл {path}")
+    after = _text_after_edit(tool_name, tool_input, current)
+    if after is None:
+        return decision("ask", f"Файл {path} — часть гейта. Правку не удалось однозначно применить для ревьюера "
+                               "гейта, подтверждает человек.")
+    from gate_reviewer import review  # only here: every other tool call stays instant
+    verdict = review(path, current, after)
+    if verdict.verdict == "allow":
+        return decision("allow", f"Файл {path} — часть гейта. Ревьюер гейта (Codex) пропустил правку: {verdict.reason} "
+                                 "Запись — в docs/gate-changes.md.")
+    return decision("ask", f"Файл {path} — часть гейта. Ревьюер гейта отдал правку человеку: {verdict.reason}")
 
 
 def _lowered_warnings(old_text: str, new_text: str) -> list[str]:
@@ -114,9 +150,22 @@ def _thresholds_tightened(old: dict, new: dict) -> bool:
     return True
 
 
+def _fixtures_tightened(old: dict, new: dict) -> bool:
+    """fixtures.json: only additions. Every old fixture and failing scenario survives unchanged."""
+    lists = ("fixtures", "failing_scenarios")
+    if {k: v for k, v in old.items() if k not in lists} != {k: v for k, v in new.items() if k not in lists}:
+        return False
+    return all(isinstance(new.get(key, []), list) and all(item in new.get(key, []) for item in old.get(key, []))
+               for key in lists)
+
+
 def _only_tightens(tool_name: str, tool_input: dict, path: str) -> bool:
-    """True when the edit of scenarios.json / perf_thresholds.json makes the gate only stricter."""
-    judge = {SCENARIOS_FILE: _scenarios_tightened, THRESHOLDS_FILE: _thresholds_tightened}.get(path)
+    """True when the edit makes the gate only stricter: scenarios.json, perf_thresholds.json and
+    fixtures.json judged by direction, a new file in gate_fixtures/ (one more broken example)."""
+    if tool_name == "Write" and path.startswith(FIXTURES_DIR) and path != FIXTURES_FILE and not (ROOT / path).exists():
+        return True
+    judge = {SCENARIOS_FILE: _scenarios_tightened, THRESHOLDS_FILE: _thresholds_tightened,
+             FIXTURES_FILE: _fixtures_tightened}.get(path)
     if judge is None:
         return False
     try:
@@ -144,7 +193,7 @@ def check_file_edit(tool_name: str, tool_input: dict) -> dict | None:
     if is_protected(path):
         if _only_tightens(tool_name, tool_input, path):
             return None
-        return _protected_decision(f"Файл {path}")
+        return _reviewed_decision(tool_name, tool_input, path)
     if path == PROJECT_FILE:
         if tool_name == "Write":
             current = (ROOT / PROJECT_FILE).read_text(encoding="utf-8") if (ROOT / PROJECT_FILE).exists() else ""
@@ -171,7 +220,10 @@ def check_bash(command: str) -> dict | None:
         return decision("deny", "Godot запускаем только через обвязку (таймаут, очередь, разбор лога): "
                                 "tools/py tools/godot.py run [--window] -- <аргументы>.")
     if _ACCEPT.search(command):
-        return decision("ask", "Принятие новых эталонов (дайджесты, число тестов, регрессия перфа) подтверждает человек.")
+        return decision("ask", "Принятие новых эталонов (дайджесты, число тестов, регрессия перфа) подтверждает человек. "
+                               "Эталоны только для новых сценариев — tools/py tools/gate.py --accept-new-digests, без вопроса.")
+    if _INSTALL.search(command):
+        return _protected_decision("harness.py install/new перезаписывает файлы гейта")
     touched = sorted({p for target in write_targets(command) for p in PROTECTED if _hits(target, p)})
     if touched:
         return _protected_decision(f"Команда пишет в {', '.join(touched[:3])}")
