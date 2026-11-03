@@ -37,6 +37,7 @@
 - **Конструктор от Variant.** `int(d["k"])`, `float(d["k"])`, `bool(d["k"])`, `Vector2(a[0], a[1])` — ошибка «supertype Variant». Правильно: `var k: int = d["k"]` (присваивание Variant типизированной переменной разрешено).
 - **Нетипизированный цикл.** `for x in untyped_array:` — ошибка «iterator has no static type». Пиши `for x: String in …` или делай массив типизированным (`PackedStringArray`, `Array[String]`).
 - **Константы-массивы** объявляй с типом: `const NAMES: PackedStringArray = ["a", "b"]`.
+- **Константа-словарь с Packed-значениями из литералов пуста внутри.** `const D: Dictionary[String, PackedStringArray] = {"a": ["x"]}` печатается как `{"a": ["x"]}`, но `D["a"].size()` — 0, и цикл по значению ничего не обходит (проверено на 4.7.1). Значения делай `Array`: `Dictionary[String, Array]`, при чтении — `var fields: Array = D[key]` и `for f: String in fields`.
 - **Вызов метода на Variant** (`dict.some.size()`) — ошибка: сначала положи значение в типизированную переменную.
 - **`script.new()` возвращает Variant.** Делай `var obj: Object = script.new()`, затем `obj as MyClass`. Приведение `as` от Variant — ошибка `unsafe_cast`.
 - **Новый `class_name`** невидим другим скриптам до `--import`. Хук и гейт делают импорт сами. Без импорта получишь каскад ложных ошибок «not present on Variant».
