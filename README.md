@@ -38,7 +38,7 @@ Then fill in the header of `AGENTS.md` and restart Claude Code in the project fo
   - Every edit is checked, and a git pre-commit hook covers Codex.
 - **Honest checks.**
   - The verdict comes from the log, not the exit code.
-  - A self-test runs 11 deliberately broken examples.
+  - A self-test runs 14 deliberately broken examples.
   - Scenarios must prove the game actually ran.
 - **Eyes.**
   - The harness runs from `--scenario/--seed` flags.

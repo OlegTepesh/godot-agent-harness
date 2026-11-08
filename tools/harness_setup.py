@@ -24,7 +24,7 @@ from common import GAME, GODOT_BIN, HEAVY_DIRS, ROOT, TOOLS, in_godot, mark_godo
 AUTOLOAD_VALUE = '"*res://harness/harness.gd"'
 GDUNIT_PLUGIN = "res://addons/gdUnit4/plugin.cfg"
 STRICT_WARNINGS = ("untyped_declaration", "unsafe_property_access", "unsafe_method_access",
-                   "unsafe_cast", "unsafe_call_argument")
+                   "unsafe_cast", "unsafe_call_argument", "confusable_capture_reassignment")
 GITIGNORE_BASE = (in_godot(".godot/"), "artifacts/", "versions/", "builds/", "tools/.venv/",
                   "__pycache__/", "*.pyc", ".DS_Store", ".claude/settings.local.json")
 

@@ -1,9 +1,10 @@
 {
-  "_comment": "Scenarios run by gate.py --full (headless, fixed tick) and the windowed smoke. A digest scenario must keep the same state digest for the same seed; accept intentional changes with gate.py --accept-digests.",
+  "_comment": "Scenarios run by gate.py --full (headless, fixed tick) and the windowed smoke. A digest scenario must keep the same state digest for the same seed; accept intentional changes with gate.py --accept-digests. Every file in harness/scenarios/ must be listed here, run by the self-test (failing_scenarios in tools/gate_fixtures/fixtures.json) or exempted in not_in_gate with the reason (heavy assets not in git, perf-only): the lint stage turns red otherwise.",
   "headless": [
     {"scenario": "smoke_boot", "seeds": [1], "args": [], "digest": false},
     {"scenario": "perf_probe", "seeds": [1, 2], "args": ["--steps=300,600", "--step-seconds=1"], "digest": true}
   ],
+  "not_in_gate": {},
   "window": [
     {"scenario": "smoke_boot", "seeds": [1], "args": ["--ticks=60"]}
   ]

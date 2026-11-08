@@ -47,6 +47,10 @@ TEXT_SUFFIXES = {".gd", ".tscn", ".tres", ".gdshader"}
 CHECK_MARKER = "CHECK_ALL DONE"
 RESULT_LINE = re.compile(r"^HARNESS RESULT: (PASS|FAIL)\b.*$", re.M)
 FAIL_LINE = re.compile(r"^HARNESS FAIL: (.*)$", re.M)
+TEST_SUITE_LINE = re.compile(r"^Run Test Suite: res://(\S+?)\.gd\s*$")
+TEST_CASE_LINE = re.compile(r"^\s*res://(\S+?)\.gd > (\S+) (?:STARTED|PASSED|FAILED|ERROR|FLAKY|SKIPPED)\b")
+ORPHAN_LINE = re.compile(r"WARNING: Detected (\d+) possible orphan nodes")
+ORPHAN_SUMMARY = re.compile(r"^Overall Summary:.*\|\s*(\d+) orphans\s*\|", re.M)
 HEADLESS_FRAME_FUSE = 60 * 60 * 10  # ten minutes of game time
 
 
@@ -151,8 +155,28 @@ def _godot_step(name: str, result: godot.RunResult, info: str = "") -> Step:
 
 @_timed
 def step_lint(game: Path = GAME) -> Step:
-    issues = lint_tree(game)
-    return Step("lint", not issues, [str(i) for i in issues], "lint")
+    lines = [str(i) for i in lint_tree(game)] + scenario_coverage(game)
+    return Step("lint", not lines, lines, "lint")
+
+
+def scenario_coverage(game: Path = GAME) -> list[str]:
+    """The gate derives what it covers from the scenario files: a scenario that tools/scenarios.json does not
+    list (headless or window), that the self-test does not run, and that not_in_gate does not exempt with a
+    reason would silently never run."""
+    config = read_json(SCENARIOS, {})
+    exempt = config.get("not_in_gate", {})
+    covered = {entry["scenario"] for kind in ("headless", "window") for entry in config.get(kind, [])}
+    covered |= set(read_json(FIXTURES / "fixtures.json", {}).get("failing_scenarios", []))
+    scenario_dir = game / "harness" / "scenarios"
+    present = {path.stem for path in scenario_dir.glob("*.gd")}
+    lines = [f"tools/scenarios.json: not_in_gate.{name} без причины — напиши, почему гейт его не запускает"
+             for name, reason in exempt.items() if not isinstance(reason, str) or not reason.strip()]
+    lines += [f"tools/scenarios.json: not_in_gate.{name} — сценария {name}.gd нет, убери запись"
+              for name in sorted(set(exempt) - present)]
+    lines += [f"{rel(scenario_dir / (name + '.gd'))}: сценарий не запускается гейтом — добавь его в "
+              "tools/scenarios.json (headless или window) или в not_in_gate с причиной"
+              for name in sorted(present - covered - set(exempt))]
+    return lines
 
 
 @_timed
@@ -194,6 +218,24 @@ def _parse_junit(path: Path) -> tuple[int, list[str]]:
     return total, failures
 
 
+def _orphan_lines(output: str) -> list[str]:
+    """GdUnit only warns about nodes a test left outside the tree (exit 101, not in the JUnit report), so the
+    gate reads them from the console: each warning goes to the test or suite printed above it."""
+    where, lines = "", []
+    for line in output.splitlines():
+        if test := TEST_CASE_LINE.match(line):
+            where = f"{Path(test.group(1)).name}::{test.group(2)}"
+        elif suite := TEST_SUITE_LINE.match(line):
+            where = Path(suite.group(1)).name
+        elif orphans := ORPHAN_LINE.search(line):
+            lines.append(f"{where or 'тесты'}: висячих нод {orphans.group(1)} — нода осталась вне дерева и не "
+                         "освобождена. В тесте: auto_free(…) или free(); если её создаёт код игры — это утечка")
+    summary = ORPHAN_SUMMARY.search(output)
+    if not lines and summary and int(summary.group(1)) > 0:
+        lines.append(f"тесты: висячих нод {summary.group(1)} по итогу GdUnit, тест не определён — смотри лог")
+    return lines
+
+
 @_timed
 def step_tests(targets: list[str], label: str, game: Path = GAME, check_count: bool = True) -> Step:
     report_dir = ARTIFACTS / "tests" / label
@@ -211,6 +253,7 @@ def step_tests(targets: list[str], label: str, game: Path = GAME, check_count: b
         return step
     total, failures = _parse_junit(reports[-1])
     step.info = f"{total} тестов"
+    failures += _orphan_lines(result.output)
     if failures:
         step.ok = False
         step.lines = failures + step.lines

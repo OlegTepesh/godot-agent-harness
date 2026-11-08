@@ -42,6 +42,25 @@
 - **Вызов метода на Variant** (`dict.some.size()`) — ошибка: сначала положи значение в типизированную переменную.
 - **`script.new()` возвращает Variant.** Делай `var obj: Object = script.new()`, затем `obj as MyClass`. Приведение `as` от Variant — ошибка `unsafe_cast`.
 - **Новый `class_name`** невидим другим скриптам до `--import`. Хук и гейт делают импорт сами. Без импорта получишь каскад ложных ошибок «not present on Variant».
+- **Лямбда захватывает локальную переменную по значению.** После `var hit: bool = false` и `sig.connect(func() -> void: hit = true)` внешний `hit` останется `false`. Чаще всего это бьёт по тестам и сценариям на сигналах. С `confusable_capture_reassignment=2` это ошибка разбора «Reassigning lambda capture does not modify the outer local variable». Общее состояние держи в ссылочном типе: `var state: Dictionary = {"hit": false}`, в лямбде — `state["hit"] = true`.
+- **Переопределение наследует тип возврата (4.7).** Если у родителя `func value() -> int`, переопределение без `return` даёт «Not all code paths return a value», даже когда тип у него не написан.
+
+## Godot 4.4–4.7: что модель знает плохо
+
+Проверено на 4.7.1 (macOS):
+
+- **Запись элемента Packed-массива не вызывает сеттер свойства.** `arr[i] = v` меняет массив молча, сеттер срабатывает только на присваивание массива целиком. Если на изменение нужна реакция, присваивай массив целиком или вызывай обработчик сам.
+- **IK вернулся в 4.6** нодами-наследниками `SkeletonModifier3D`: `TwoBoneIK3D`, `FABRIK3D`, `CCDIK3D`, `JacobianIK3D`, `SplineIK3D`. Ставятся дочерними к `Skeleton3D`.
+- **`LookAtModifier3D.relative` по умолчанию `false`** (до 4.7 было `true`).
+- **`AudioStreamPlayer3D.area_mask` по умолчанию `0`.** `Area3D` с `audio_bus_override` на звук не действует, пока маске не вернут слой 1.
+- **Мышь и клавиатура больше не устройство `0`:** `InputEvent.device` у них `DEVICE_ID_MOUSE` (32) и `DEVICE_ID_KEYBOARD` (16), а `0` бывает у геймпада. Источник события определяй по типу (`event is InputEventKey`).
+- **ripgrep не знает типа `gdscript`.** `rg --type gdscript` падает с «unrecognized file type», `.gd` числится за языком GAP. Ищи по glob `*.gd`.
+
+Из migration guide и release notes, на Mac не проверить:
+
+- **С 4.6 на Windows по умолчанию D3D12, а не Vulkan.** Сборка для macOS показывает умолчание `rendering/rendering_device/driver.windows` = `vulkan`, поэтому проверять надо на Windows. Шейдеры и перф на целевой машине идут через D3D12, если проект не задал другое.
+- **С 4.6 glow считается до тонмаппинга.** Сцена с glow выглядит иначе, чем в примерах для 4.5 и раньше.
+- **Windows, 4.7.1 и 4.7.2:** первый `--import` свежего клона падал с кодом 139 в 3 из 17 прогонов, повтор проходил (наблюдение Claude Code Game Studios, 2026-10-17).
 
 ## Запуск движка (проверено)
 

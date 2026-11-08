@@ -11,7 +11,10 @@
     {"file": "global_rng.gd", "place": "{code}/selftest", "stage": "lint", "expect": "глобальный randf"},
     {"file": "failing_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_fails"},
     {"file": "coroutine_failure_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_fails_after_await"},
-    {"file": "crashing_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_crashes"}
+    {"file": "crashing_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_crashes"},
+    {"file": "orphan_test.gd", "place": "tests/selftest", "stage": "test", "expect": "висяч"},
+    {"file": "lambda_capture.gd", "place": "selftest", "stage": "check", "expect": "Reassigning lambda capture"},
+    {"file": "unlisted_scenario.gd", "place": "harness/scenarios", "stage": "lint", "expect": "не запускается гейтом"}
   ],
   "failing_scenarios": ["selftest_frozen"]
 }
