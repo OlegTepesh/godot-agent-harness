@@ -2,21 +2,93 @@
 
 **English** | [Русский](README.ru.md)
 
-An agent harness for games built with **Godot 4.7 and strict GDScript**, where an AI agent (Claude Code, Codex) writes almost all of the code.
+**Make an AI agent ship working Godot code — not just say "done".**
 
-It does not use Godot-MCP. Instead it provides:
+An agent harness for games built with **Godot 4.7 and strict GDScript**, where an AI agent (Claude Code, Codex) writes almost all of the code and the human owns the idea, the taste and the acceptance.
 
-- a gate the agent cannot get around;
-- its own in-game harness: scenarios, seeds, JSON, perf and frames;
-- a mandatory workflow.
+## The problem
+
+Give an agent a Godot project and it will:
+
+- say "done" on code that does not even parse — Godot exits **0** on parse errors, and `load()` of a broken script does not return `null`;
+- "fix" a red test by weakening the test, the threshold or the check;
+- drown its context in screenshots and scene trees when it works through an MCP;
+- quietly break behaviour that no test pins down.
+
+godot-harness closes each of these with a mechanism, not with a polite line in a prompt.
+
+## What you get
+
+- 🔒 **A gate the agent cannot get around.** The Stop hook does not let the turn end while the gate is red. The gate's own files are locked while it is red (the ratchet), and an edit of a check while it is green is judged by **a model of another vendor** that the hook calls — the agent can neither skip it nor talk it round.
+- 🧪 **Checks that cannot lie.** The verdict comes from the log, never from the exit code; every check prints a marker line or counts as crashed. Zero tests, a scenario without `expect()`, a frozen simulation, an orphan node, a scenario nobody runs — all red.
+- 🧷 **A gate that is tested itself.** 14 deliberately broken examples must turn red on every full run. A check nobody has seen fail is not counted as a check.
+- 👀 **Eyes without MCP.** In-game scenarios with `--scenario/--seed`, a JSON of the state, a determinism digest, perf in load steps against this machine's baseline, Movie Maker frames on a contact sheet that a subagent reviews. The agent's context gets one summary line.
+- 🌙 **The work does not wait for you.** What only the human decides — accepting digests, installing the harness, editing the protection — goes into a queue instead of a modal question. The agent finishes the rest; you answer at the end of the turn with `+ 1 3`, "approve all" or «одобряю всё, кроме 2» — Russian or English.
+- 🤝 **One gate for everyone.** The same gate runs in git pre-commit, so Codex and the human pass exactly what Claude Code passes.
+
+## What the agent sees
+
+The turn cannot end on red, and the reason is precise. For example, a test that leaked a node:
+
+```text
+GATE FAIL fast — 6.1 s
+✓ lint: lint
+✓ import: import not needed
+✓ check: 131 files loaded
+✗ tests:unit: 277 tests
+    orphan_test::test_leaks_node: 1 orphan node(s) — a node was left outside the tree and never freed. In a test: auto_free(…) or free(); if game code creates it, it is a leak
+
+The turn is not over: the gate is red. Fix the cause in the code (not the gate, the tests or the thresholds) and end the turn again.
+```
+
+Green is one line:
+
+```text
+GATE OK fast: lint, import not needed, 131 files loaded, 277 tests — 4.6 s
+```
+
+A decision that is yours waits for you instead of freezing the session:
+
+```text
+Waiting for your decision (1):
+  #1 — accept changed digests (--accept-digests)
+Diffs and reasons: artifacts/gate/pending.md. Answer "+ 1" (approve), "- 1" (reject) or "+ all"; words work too, in Russian or English.
+```
+
+## Compared to developing through Godot-MCP
+
+| | Through Godot-MCP | godot-harness |
+|---|---|---|
+| Forces the work to completion | No: the agent can still say "done" on broken code | Yes: the turn does not end while the gate is red |
+| Strict GDScript | gda headless, godot-mcp-runtime and haxqer do not compile | Written in the same strict GDScript, checked by the same gate |
+| Context use | Screenshots and scene trees pile up (one session reached 1.2 M tokens) | One summary line; logs and frames stay in files |
+| Reproducibility | "The agent poked at the game" — different every time | One seed — one run; a digest catches a behaviour change |
+| Perf | No gate like "p95 at N objects" | Load steps, a baseline, a "worse/better" verdict by system |
+| An open editor | Needed most of the time | Not needed |
+| Codex | Claude's hooks do not apply | The same gate in pre-commit |
+
+Details and the honest counter-arguments — in [docs/why-not-mcp.md](docs/why-not-mcp.md).
+
+## Measured
+
+| What | Result |
+|---|---|
+| Fast gate on a real game (131 scripts and scenes, 277 unit tests) | 4.6–7.7 s, instant when nothing changed |
+| Full gate on the same game (315 tests, 11 scenarios, 17 seeded runs, 10 scenarios with digests, a windowed run, the self-test) | about 4 min |
+| Full gate on an empty project | about 13 s |
+| Gate self-test | 14 of 14 broken examples caught |
+| Gate reviewer self-test | Codex 12/12, Claude 12/12: every one of the 9 weakenings went to the human, the 3 harmless edits passed; 4–17 s per edit |
+| The only MCP-vs-harness measurement, one task | 11% of the weekly limit and 27 min through MCP, 2% and 3 min without it |
+
+It is proven on a real game: a survivors-like with a horde of up to 1000 enemies, a boss, bots that play like a human, and a toon-3D heroine.
 
 ## Quick start
 
 ```bash
-# new project
+# a new project
 python3 harness.py new ~/Projects/my-game --name "My Game"
 
-# existing project, or upgrading the harness
+# an existing project, or upgrading the harness
 python3 harness.py install ~/Projects/old-game --godot-dir game   # --godot-dir . if project.godot is at the root
 ```
 
@@ -24,58 +96,38 @@ After installing:
 
 ```bash
 tools/py tools/gate.py --accept-new-digests  # scenario reference digests (opens a window)
-tools/py tools/perf.py --repeat 3 --accept   # perf baseline for this machine
+tools/py tools/perf.py --repeat 3 --accept   # the perf baseline of this machine
 ```
 
 Then fill in the header of `AGENTS.md` and restart Claude Code in the project folder.
 
 ## What's inside
 
-- **Lock.**
-  - Stop hook: the turn cannot end while the gate is red.
-  - Ratchet: the gate's protected files cannot be touched while the gate is red.
-  - Gate reviewer: while the gate is green, an edit of a protected file is judged by Codex (Claude as the spare), called by the hook; a weakening goes to the human, what passes is journaled in `docs/gate-changes.md`.
-  - The human's decisions do not stop the work: the action is queued and you answer in the chat at the end of the turn ("approve 1 3", in Russian or English) or ahead of time.
-  - Every edit is checked, and a git pre-commit hook covers Codex.
-- **Honest checks.**
-  - The verdict comes from the log, not the exit code.
-  - A self-test runs 14 deliberately broken examples.
-  - Scenarios must prove the game actually ran.
-- **Eyes.**
-  - The harness runs from `--scenario/--seed` flags.
-  - Perf is compared to a baseline, with an FPS floor.
-  - Movie Maker produces a contact sheet for a reviewer subagent.
-- **Memory and process.**
-  - `AGENTS.md`, `docs/flow.md`, a reference of Godot 4.7 pitfalls and a decision log.
-  - Skills: `/feature`, `/perf-check`, `/capture`, `/review`, `/version`.
-- **Versions of heavy files without Git LFS.** `vX.Y_slug` snapshots in a deduplicated store.
+- **The lock.**
+  - Stop hook: the turn cannot end while the gate is red; after 4 identical blocks it lets go and warns the human, so the agent does not burn its limit in a loop.
+  - Ratchet: the gate's protected files cannot be touched while it is red. An edit that only tightens the gate (a new scenario, a stricter threshold, a new broken example) passes silently.
+  - Gate reviewer: Codex with a fixed prompt, Claude as the spare, called by the hook; a weakening goes to the human, what passes is journaled in `docs/gate-changes.md`.
+  - Human decisions: a queue and one-time approvals bound to the exact diff or command; the answer comes only from your messages.
+  - `guard.py` keeps out Godot 3 syntax, `--no-verify` and running Godot around the harness; `check_file.py` checks every edit in about 0.5 s.
+- **Honest checks.** The verdict from the log, marker lines, zero tests is red, the test count cannot drop, orphan nodes are red, scenario coverage comes from the files, the self-test of 14 broken examples.
+- **The eyes.** Scenarios with seeds and digests, bots, perf against a baseline with an FPS floor, Movie Maker contact sheets for the `visual-reviewer` subagent.
+- **Memory and process.** `AGENTS.md`, `docs/flow.md`, a verified reference of Godot 4.4–4.7 pitfalls, a decision log, the skills `/feature`, `/perf-check`, `/capture`, `/review`, `/version`.
+- **Versions of heavy files without Git LFS.** `vX.Y_slug` snapshots in a deduplicated store, with a git tag.
 
-## Why it works
+## New in 1.7
 
-- **"Done" on broken code does not get through.** While the gate is red, the turn cannot end and the gate's protected files cannot be edited. While it is green, an edit of a check is judged by Codex, a model from another vendor with different blind spots. The hook calls it, not the agent, so the reviewer cannot be talked round.
-- **A check cannot fail silently.** Godot exits 0 on broken code, so the verdict comes from the log and every check must print a marker line. Zero tests, a scenario without `expect()` and a scenario whose simulation stands still are all red. The number of tests cannot quietly drop.
-- **The gate itself is tested.** The self-test plants 14 deliberately broken examples, and each must turn its stage red. A check nobody has seen fail is not counted as a check.
-- **Behaviour is reproducible.** One seed gives one run. A state digest catches any change in behaviour, and a balance change is confirmed by the human.
-- **It is cheap.** One summary line reaches the agent's context. Logs and frames stay in files, and images are looked at by a subagent. In a game with 110 scripts and scenes and 251 unit tests the fast gate takes 4–8 s.
-- **The work does not wait for you.** What the human decides — accepting digests, installing the harness, editing the protection itself — the hook does not ask in the middle of the work. It queues the action, the agent finishes the rest, and you answer with one line at the end of the turn. An approval is one-time and bound to the exact diff or command.
-- **The same checks for everyone.** The same gate runs in git pre-commit, so Codex and the human pass what Claude Code passes.
-- **Small but strict.** The workflow is one file, `docs/flow.md`; one agent writes the code and subagents only read. Studios of role agents cost more and do not make better games: in [Claude Code Game Studios](https://github.com/Donchitos/Claude-Code-Game-Studios)'s own measurement, the build preceded by 30 documents came last with two blind reviewers and in a playtest.
-- **Proven on a real game:** a survivors-like with a horde of up to 1000 enemies, 9 scenarios with digests, 277 tests.
+- **The harness speaks English:** script output, hook messages, the reviewer's prompt, skills, agents and docs.
+- **Your answers work in Russian and English** and may mix: any verb form ("approve", "approved", «одобряю», «одобрить»), numbers as `1 3`, `#1, #3`, `1-3`, `1 and 3`, "all except 2" / «всё, кроме 2», "ahead" / «заранее».
+- **`+` and `-` as short verbs:** `+ 1 3`, `+1,3`, `+ all`, `- 2`. After a sign the line must hold only the answer, so a list item like "- 2 enemies faster" approves nothing.
 
-### New in 1.6.0
+Earlier: the decision queue instead of modal questions and Claude as the spare reviewer (1.6); orphan nodes and scenario coverage in the gate, the lambda pitfall as a parse error (1.5).
 
-- **The human decides at the end of the turn, not in the middle of the work.** Instead of a modal question the hook denies the action and queues it with a number. The Stop hook shows the queue and you answer in the chat: "approve 1 3" or just `+ 1 3`, "approve all", "reject 2" or `- 2`, or ahead of time, "approve ahead digests, install". Russian works the same way and may mix with English («одобряю 1 3», «одобряю всё, кроме 2»). The UserPromptSubmit hook reads the answer, and only your messages reach it.
-- **Fewer false questions.** Reading a protected file with `open()` is not a write. Paths follow the command's `cd`: another repository's file is not protected. A heredoc that only mentions `git`, `commit` and a flag is not a hook bypass. A Bash write to a protected file is denied with a hint to make the same edit with Edit, so the reviewer judges its diff.
-- **Claude is the spare reviewer.** When Codex gives no answer, `claude -p` with read-only tools judges the same edit with the same prompt. A real "human" from Codex is final: the spare one is asked only when there was no answer. On the reviewer's self-test Claude sent all 9 weakenings of 9 to the human and passed the 3 harmless edits.
+## Honest limits
 
-### New in 1.5.0
-
-Four changes close places where the gate could stay silent before. Each new check has its own broken example in the self-test.
-
-- **Orphan nodes in tests.** A test passes but leaves a node outside the tree. GdUnit only warns about it (exit code 101, nothing in the JUnit report), so such a test used to count as green. Now the gate finds the warning in the log and names the test: the leak is caught by the test that made it, not by an hour of play.
-- **Scenario coverage comes from the files.** A scenario someone forgot to add to `tools/scenarios.json` used to never run. Now every file in `harness/scenarios/` is either in the gate or in `not_in_gate` with a reason, and the reviewer sees any new entry there.
-- **The lambda pitfall is a parse error.** `func() -> void: hit = true` does not change the outer `hit`: a lambda captures it by value. Such code used to silently do something other than what it says. Now it does not load.
-- **The Godot 4.4–4.7 reference is verified on a live 4.7.1** with probe scripts. What was verified is kept apart from what comes from the migration guide.
+- Tested on macOS. The Godot queue lock uses `fcntl`: on Windows it needs WSL or a change in `godot.py`. Absolute perf targets are measured on the target hardware; the development machine gives relative numbers only.
+- Bash commands are checked heuristically; the git pre-commit gate stands behind them.
+- Live exploration ("click around the running UI") is faster through an MCP; here every check needs a scenario.
+- The effect of a blocking hook is known from practice, not from a controlled study.
 
 ## Documentation
 
@@ -91,7 +143,7 @@ Four changes close places where the gate could stay silent before. Each new chec
 - Godot 4.7.x (no .NET);
 - Python 3.10+;
 - git;
-- Claude Code (Codex is optional).
+- Claude Code (Codex is optional: Claude stands in as the reviewer).
 
 Tested on macOS with Godot 4.7.1 and GdUnit4 6.2.2.
 
