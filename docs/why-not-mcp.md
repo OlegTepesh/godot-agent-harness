@@ -1,75 +1,76 @@
-# Обвязка против разработки через Godot-MCP
+# The harness versus developing through Godot-MCP
 
-Почему godot-harness заставляет агента проверять игру своим харнессом и гейтом, а не через Godot-MCP. Устройство обвязки описано в [harness.md](harness.md), порядок работы — в [flow.md](flow.md).
+Why godot-harness makes the agent check the game with its own harness and gate rather than through Godot-MCP. How the harness works is in [harness.md](harness.md), the workflow in [flow.md](flow.md).
 
-## Что в обвязке
+## What is in the harness
 
-### 1. Замок: агент не может закончить работу на сломанном коде
+### 1. The lock: the agent cannot finish its work on broken code
 
-- `tools/gate.py --fast` — проверка примерно за 6 с: линтер, импорт, загрузка всех скриптов и сцен, юнит-тесты. Если ничего не менялось, ответ мгновенный.
-- `tools/gate.py --full` — примерно за 15 с: всё то же плюс все тесты, сценарии со сверкой дайджестов, запуск с окном и самотест.
-- Stop-хук не даёт закончить ход, пока гейт красный. После 4 одинаковых провалов подряд он отпускает ход, но громко предупреждает человека.
-- `guard.py` проверяет каждую правку до записи:
-  - не даёт ослабить гейт, тесты, эталоны и пороги, пока гейт красный (храповик);
-  - не пускает синтаксис Godot 3;
-  - запрещает обходить git-хуки и запускать Godot мимо обвязки.
-- `check_file.py` проверяет файл сразу после правки, примерно за 0,5 с.
-- git pre-commit гоняет тот же гейт для Codex и для человека и не пускает в коммит тяжёлые файлы.
-- Строгий GDScript: ошибки типов падают ещё до запуска игры.
+- `tools/gate.py --fast` — a check in about 6 s: the linter, the import, loading every script and scene, unit tests. If nothing changed, the answer is instant.
+- `tools/gate.py --full` — in about 15 s: all of that plus all tests, scenarios with digests compared, a windowed run and the self-test.
+- The Stop hook does not let the turn end while the gate is red. After 4 identical failures in a row it lets the turn go, but warns the human loudly.
+- `guard.py` checks every edit before it is written:
+  - it does not let the gate, the tests, the baselines and the thresholds be weakened while the gate is red (the ratchet);
+  - it keeps out Godot 3 syntax;
+  - it forbids bypassing git hooks and running Godot around the harness.
+- What only the human decides does not stop the work: the action waits in a queue, and the human answers at the end of the turn, in Russian or English.
+- `check_file.py` checks a file right after the edit, in about 0.5 s.
+- The git pre-commit runs the same gate for Codex and for the human and keeps heavy files out of commits.
+- Strict GDScript: type errors fail before the game even starts.
 
-### 2. Честность проверок
+### 2. Honest checks
 
-- Вердикт берётся из лога, а не из кода выхода. Godot врёт: на сломанный код возвращает 0, а `load()` битого скрипта возвращает не `null`.
-- Каждая проверка обязана напечатать строку-маркер. Нет строки — значит, процесс упал, и это не считается успехом.
-- Самотест: 14 нарочно сломанных примеров, каждый обязан покраснеть. Так проверяется сам гейт.
-- Сценарий без `expect()` падает. Сценарий, в котором симуляция стоит, тоже падает: «ошибок нет» — не доказательство.
-- Число тестов не может молча уменьшиться.
-- Тест, который прошёл, но оставил висячую ноду, — красный. GdUnit о ней только предупреждает, поэтому гейт читает предупреждение из лога.
-- Сценарий, который гейт не запускает, — красный. Список берётся из файлов: каждый сценарий либо в гейте, либо в `not_in_gate` с причиной.
+- The verdict comes from the log, not from the exit code. Godot lies: it exits 0 on broken code, and `load()` of a broken script does not return `null`.
+- Every check must print a marker line. No line means the process crashed, and that does not count as a success.
+- The self-test: 14 deliberately broken examples, each must turn red. This is how the gate itself is checked.
+- A scenario without `expect()` fails. A scenario whose simulation stands still fails too: "no errors" is no proof.
+- The number of tests cannot quietly drop.
+- A test that passed but left an orphan node is red. GdUnit only warns about it, so the gate reads the warning from the log.
+- A scenario the gate does not run is red. The list comes from the files: every scenario is either in the gate or in `not_in_gate` with a reason.
 
-### 3. Глаза агента — внутри игры
+### 3. The agent's eyes are inside the game
 
-- Харнесс: флаги `--scenario`, `--seed`, `--ticks`, на выходе JSON с состоянием и одна строка вердикта.
-- Детерминизм: один сид — один результат, поэтому изменение поведения видно сразу.
-- `perf.py`: нагрузка ступенями, p50/p95/p99, время по системам, сравнение с базовой линией этой машины и пол FPS.
-- `capture.py`: одинаковые кадры через Movie Maker и контактный лист. Лист смотрит субагент `visual-reviewer`, а не основной агент.
+- The harness: the flags `--scenario`, `--seed`, `--ticks`; the output is a JSON of the state and one verdict line.
+- Determinism: one seed — one result, so a change of behaviour shows at once.
+- `perf.py`: load in steps, p50/p95/p99, time per system, comparison with this machine's baseline and an FPS floor.
+- `capture.py`: identical frames through Movie Maker and a contact sheet. The `visual-reviewer` subagent looks at the sheet, not the main agent.
 
-### 4. Память и процесс
+### 4. Memory and process
 
-- `CLAUDE.md` подключает `AGENTS.md` и `docs/flow.md`, поэтому порядок работы загружается в каждую сессию.
-- `docs/godot47.md` — справочник с ловушками, проверенными на практике.
-- `docs/decisions.md` — журнал решений, в том числе отвергнутых, чтобы агент не предлагал их снова.
-- Навыки: `/feature`, `/perf-check`, `/capture`, `/review` (ревью через Codex), `/version`.
-- Субагенты `explorer`, `visual-reviewer` и `reviewer` только читают. Код пишет один агент.
+- `CLAUDE.md` includes `AGENTS.md` and `docs/flow.md`, so the workflow loads into every session.
+- `docs/godot47.md` — a reference of pitfalls verified in practice.
+- `docs/decisions.md` — a decision log, rejected ones included, so the agent does not propose them again.
+- Skills: `/feature`, `/perf-check`, `/capture`, `/review` (a review through Codex), `/version`.
+- The subagents `explorer`, `visual-reviewer` and `reviewer` only read. One agent writes the code.
 
-### 5. Версии
+### 5. Versions
 
-- Код хранится в git.
-- Тяжёлые файлы версионирует `snapshot.py`: имена вида `v0.1_added_face`, git-тег, хранилище без дублей.
+- The code is in git.
+- `snapshot.py` versions the heavy files: names like `v0.1_added_face`, a git tag, a deduplicated store.
 
-## Почему это лучше разработки через Godot-MCP
+## Why this beats developing through Godot-MCP
 
-| | Через Godot-MCP | godot-harness |
+| | Through Godot-MCP | godot-harness |
 |---|---|---|
-| Заставляет ли довести до рабочего | Нет: MCP даёт доступ к движку, но агент всё равно может сказать «готово» на сломанном коде | Да: ход не закончится, пока гейт красный, и ослабить гейт агент не может |
-| Строгий GDScript | Проверенные инструменты ломаются: gda headless, godot-mcp-runtime и haxqer не компилируются | Написана на том же строгом GDScript и проверяется тем же гейтом |
-| Расход контекста | Скриншоты и деревья сцен копятся в контексте; в одном случае набралось 1,2 млн токенов за сессию | В контекст попадают строки `GATE OK` и `HARNESS RESULT`, логи и кадры лежат в файлах, картинки смотрит субагент |
-| Скорость | В единственном замере: 11% недельного лимита и 27 минут через MCP против 2% и 3 минут без него | Быстрый гейт — около 6 с, полный — около 15 с |
-| Открытый редактор | Чаще всего нужен | Не нужен, всё идёт из командной строки |
-| Воспроизводимость | «Агент потыкал игру» — каждый раз по-разному | Сид даёт тот же прогон, Movie Maker — те же кадры, дайджест ловит изменение поведения |
-| Перф | В готовых MCP нет гейта вида «p95 при N объектах» | Ступени нагрузки, базовая линия, вердикт «хуже/лучше», разбивка по системам |
-| Codex | Хуки Claude на него не действуют | Тот же гейт в git pre-commit |
-| Зависимость от чужих релизов | Coding-Solo заброшен, у остальных открытые баги | Всё своё, в репозитории |
-| Самопроверка | Работает ли проверка, никто не проверяет | Самотест на 14 сломанных примерах |
+| Does it force the work to completion | No: MCP gives access to the engine, but the agent can still say "done" on broken code | Yes: the turn does not end while the gate is red, and the agent cannot weaken the gate |
+| Strict GDScript | The tools tried break: gda headless, godot-mcp-runtime and haxqer do not compile | Written in the same strict GDScript and checked by the same gate |
+| Context use | Screenshots and scene trees pile up in the context; in one case a session reached 1.2 M tokens | `GATE OK` and `HARNESS RESULT` lines reach the context, logs and frames stay in files, a subagent looks at the images |
+| Speed | In the only measurement: 11% of the weekly limit and 27 minutes through MCP against 2% and 3 minutes without it | The fast gate takes about 6 s, the full one about 15 s |
+| An open editor | Needed most of the time | Not needed, everything runs from the command line |
+| Reproducibility | "The agent poked at the game" — different every time | A seed gives the same run, Movie Maker the same frames, a digest catches a change of behaviour |
+| Perf | Ready-made MCPs have no gate like "p95 at N objects" | Load steps, a baseline, a "worse/better" verdict, a breakdown by system |
+| Codex | Claude's hooks do not apply to it | The same gate in git pre-commit |
+| Dependence on others' releases | Coding-Solo is abandoned, the others have open bugs | Everything is ours, in the repository |
+| Self-checking | Nobody checks whether the check works | A self-test on 14 broken examples |
 
-## Где MCP всё-таки лучше
+## Where MCP is better after all
 
-- **Живое исследование.** Через MCP быстрее посмотреть дерево запущенной сцены или кликнуть по UI без заранее написанного сценария. В обвязке под каждую проверку нужен сценарий.
-- **Работа в редакторе.** Визуальная правка сцен — работа человека, не агента.
-- **Ассеты в Blender.** Для Blender MCP оправдан: без него агент работает вслепую.
+- **Live exploration.** Through MCP it is faster to look at the tree of a running scene or click through the UI without a scenario written in advance. In the harness every check needs a scenario.
+- **Work in the editor.** Visual editing of scenes is the human's work, not the agent's.
+- **Assets in Blender.** There MCP is justified: without it the agent works blind.
 
-## Чего пока никто не доказал
+## What nobody has proven yet
 
-- Эффект блокирующего хука известен только из самоотчётов практиков, контролируемого сравнения нет.
-- Сравнение «MCP против CLI» на Godot — один случай.
-- Сама обвязка проверена на пробнике нагрузки и в одном проекте; полноценная проверка будет на реальных механиках.
+- The effect of a blocking hook is known only from practitioners' self-reports; there is no controlled comparison.
+- The comparison "MCP versus CLI" on Godot is a single case.
+- The harness itself has been tested on a load probe and in one project; the full test will be on real mechanics.

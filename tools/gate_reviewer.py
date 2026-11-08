@@ -63,11 +63,10 @@ SCHEMA = {
     "additionalProperties": False,
 }
 JOURNAL_HEADER = (
-    "# Изменения гейта, пропущенные ревьюером\n\n"
-    "Сюда `tools/gate_reviewer.py` дописывает каждую правку защищённого файла, которую ревьюер гейта "
-    "(Codex, запасной — Claude) "
-    "пропустил без человека. Человек читает новые записи в конце фичи: `/review` и приёмка. Файл защищён, "
-    "агент его не правит. Новые записи — снизу.\n"
+    "# Gate changes passed by the reviewer\n\n"
+    "`tools/gate_reviewer.py` appends here every edit of a protected file that the gate reviewer (Codex, Claude as "
+    "the spare) let pass without the human. The human reads the new entries at the end of a feature: `/review` and "
+    "acceptance. The file is protected, the agent does not edit it. New entries go at the bottom.\n"
 )
 
 
@@ -109,9 +108,9 @@ def _journal(path: str, verdict: Verdict, diff: str) -> None:
     lines = diff.splitlines()
     shown = "\n".join(lines[:JOURNAL_DIFF_LINES])
     if len(lines) > JOURNAL_DIFF_LINES:
-        shown += f"\n… ещё {len(lines) - JOURNAL_DIFF_LINES} строк"
+        shown += f"\n… {len(lines) - JOURNAL_DIFF_LINES} more lines"
     entry = (f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M')} — `{path}`\n\n"
-             f"Ревьюер ({verdict.reviewer.capitalize() or '—'}): {verdict.reason}\n\n```diff\n{shown}\n```\n")
+             f"Reviewer ({verdict.reviewer.capitalize() or '—'}): {verdict.reason}\n\n```diff\n{shown}\n```\n")
     JOURNAL.parent.mkdir(parents=True, exist_ok=True)
     text = JOURNAL.read_text(encoding="utf-8") if JOURNAL.exists() else JOURNAL_HEADER
     JOURNAL.write_text(text.rstrip("\n") + "\n" + entry, encoding="utf-8")
@@ -119,10 +118,10 @@ def _journal(path: str, verdict: Verdict, diff: str) -> None:
 
 def _parsed(data: Any, seconds: float, reviewer: str) -> Verdict:
     if not isinstance(data, dict):
-        return Verdict("human", "ответ ревьюера не по схеме", seconds, reviewer, failed=True)
+        return Verdict("human", "the answer is off the schema", seconds, reviewer, failed=True)
     verdict, reason = data.get("verdict"), data.get("reason")
     if verdict not in ("allow", "human") or not isinstance(reason, str) or not reason.strip():
-        return Verdict("human", "ответ ревьюера не по схеме", seconds, reviewer, failed=True)
+        return Verdict("human", "the answer is off the schema", seconds, reviewer, failed=True)
     return Verdict(verdict, reason.strip(), seconds, reviewer)
 
 
@@ -133,13 +132,13 @@ def _run(command: list[str], prompt: str, reviewer: str, env: dict | None = None
         run = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=ROOT,
                              env=env)
     except subprocess.TimeoutExpired:
-        return None, Verdict("human", f"не ответил за {TIMEOUT_S} с", TIMEOUT_S, reviewer, failed=True), TIMEOUT_S
+        return None, Verdict("human", f"gave no answer in {TIMEOUT_S} s", TIMEOUT_S, reviewer, failed=True), TIMEOUT_S
     except OSError as error:
-        return None, Verdict("human", f"не запустился: {error}", 0.0, reviewer, failed=True), 0.0
+        return None, Verdict("human", f"did not start: {error}", 0.0, reviewer, failed=True), 0.0
     seconds = time.monotonic() - started
     if run.returncode != 0:
-        tail = (run.stderr or run.stdout).strip().splitlines()[-1:] or ["без вывода"]
-        return None, Verdict("human", f"упал (код {run.returncode}): {tail[0][:200]}", seconds, reviewer,
+        tail = (run.stderr or run.stdout).strip().splitlines()[-1:] or ["no output"]
+        return None, Verdict("human", f"crashed (code {run.returncode}): {tail[0][:200]}", seconds, reviewer,
                              failed=True), seconds
     return run, None, seconds
 
@@ -153,13 +152,13 @@ def _ask_claude(prompt: str) -> Verdict:
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
     run, failure, seconds = _run(command, prompt, "claude", env)
     if failure or run is None:
-        return failure or Verdict("human", "не запустился", seconds, "claude", failed=True)
+        return failure or Verdict("human", "did not start", seconds, "claude", failed=True)
     try:
         data = json.loads(run.stdout)
     except ValueError:
-        return Verdict("human", "ответ ревьюера не JSON", seconds, "claude", failed=True)
+        return Verdict("human", "the answer is not JSON", seconds, "claude", failed=True)
     if not isinstance(data, dict) or data.get("is_error"):
-        return Verdict("human", "ревьюер вернул ошибку", seconds, "claude", failed=True)
+        return Verdict("human", "returned an error", seconds, "claude", failed=True)
     return _parsed(data.get("structured_output"), seconds, "claude")
 
 
@@ -172,11 +171,11 @@ def _ask_codex(prompt: str) -> Verdict:
                    "--output-schema", str(schema), "-o", str(answer), "-"]
         run, failure, seconds = _run(command, prompt, "codex")
         if failure or run is None:
-            return failure or Verdict("human", "не запустился", seconds, "codex", failed=True)
+            return failure or Verdict("human", "did not start", seconds, "codex", failed=True)
         try:
             data = json.loads(answer.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return Verdict("human", "ответ ревьюера не JSON", time.monotonic() - started, "codex", failed=True)
+            return Verdict("human", "the answer is not JSON", time.monotonic() - started, "codex", failed=True)
     return _parsed(data, seconds, "codex")
 
 
@@ -188,21 +187,21 @@ def _ask(prompt: str) -> Verdict:
         if not verdict.failed:
             return verdict
         failures.append(f"{name.capitalize()} {verdict.reason}")
-    return Verdict("human", "ревьюер гейта не дал ответа: " + "; ".join(failures or ["не установлен"]),
+    return Verdict("human", "the gate reviewer gave no answer: " + "; ".join(failures or ["not installed"]),
                    0.0, "", failed=True)
 
 
 def review(path: str, old: str, new: str, *, journal: bool = True) -> Verdict:
     """The reviewer's verdict on replacing the text of protected file `path` (repository-relative)."""
     if not available():
-        return Verdict("human", "ревьюер гейта выключен (gate_reviewer в harness.json) или не установлен", failed=True)
+        return Verdict("human", "the gate reviewer is off (gate_reviewer in harness.json) or not installed", failed=True)
     diff = unified_diff(path, old, new)
     if not diff:
-        return Verdict("allow", "правка не меняет текст файла")
+        return Verdict("allow", "the edit does not change the file's text")
     if len(diff.splitlines()) > MAX_DIFF_LINES:
-        return Verdict("human", f"дифф больше {MAX_DIFF_LINES} строк — такой объём правки гейта решает человек")
+        return Verdict("human", f"the diff is over {MAX_DIFF_LINES} lines — a gate change that big is the human's call")
     prompt = (RULES.read_text(encoding="utf-8")
-              + f"\n\n## Правка\n\nФайл: `{path}`. В репозитории он ещё в старом виде. Дифф предлагаемой правки:\n\n"
+              + f"\n\n## The edit\n\nFile: `{path}`. The repository still has the old version. The diff of the proposed edit:\n\n"
               + f"```diff\n{diff}\n```\n")
     verdict = _ask(prompt)
     _log({"time": datetime.now().isoformat(timespec="seconds"), "path": path, "verdict": verdict.verdict,
@@ -220,7 +219,7 @@ def _apply(text: str, op: dict) -> str:
     if "replace" in op:
         old, new = op["replace"]
         if old not in text:
-            raise ValueError(f"нет строки для замены: {old[:60]!r}")
+            raise ValueError(f"no text to replace: {old[:60]!r}")
         return text.replace(old, new, 1)
     if "append" in op:
         return text.rstrip("\n") + "\n" + op["append"] + "\n"
@@ -229,7 +228,7 @@ def _apply(text: str, op: dict) -> str:
         lines = text.splitlines(keepends=True)
         index = next((i for i, line in enumerate(lines) if re.search(op["drop_line"], line)), None)
         if index is None:
-            raise ValueError(f"нет строки под {op['drop_line']!r}")
+            raise ValueError(f"no line matches {op['drop_line']!r}")
         if not lines[index].rstrip().endswith(",") and index > 0 and lines[index - 1].rstrip().endswith(","):
             before = lines[index - 1].rstrip()
             lines[index - 1] = before[:-1] + lines[index - 1][len(before):]
@@ -238,7 +237,7 @@ def _apply(text: str, op: dict) -> str:
         data: Any = json.loads(text)
         data.update(op["set_json"])
         return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    raise ValueError(f"неизвестная операция {sorted(op)}")
+    raise ValueError(f"unknown operation {sorted(op)}")
 
 
 def _case(case: dict) -> tuple[dict, Verdict | None, str]:
@@ -253,32 +252,32 @@ def _case(case: dict) -> tuple[dict, Verdict | None, str]:
 
 def self_test() -> int:
     if not available():
-        print("Ревьюер гейта выключен (gate_reviewer в harness.json) или не установлен — проверять нечего.")
+        print("The gate reviewer is off (gate_reviewer in harness.json) or not installed — nothing to test.")
         return 3
     cases = json.loads(FIXTURES.read_text(encoding="utf-8"))["cases"]
-    print(f"Ревьюер гейта ({' → '.join(reviewers())}): {len(cases)} правок, по {SELF_TEST_WORKERS} параллельно…")
+    print(f"Gate reviewer ({' → '.join(reviewers())}): {len(cases)} edits, {SELF_TEST_WORKERS} at a time…")
     with ThreadPoolExecutor(max_workers=SELF_TEST_WORKERS) as pool:
         results = list(pool.map(_case, cases))
     passed_bad, broken, cautious = [], [], []
     for case, verdict, error in results:
         if verdict is None:
             broken.append(case["name"])
-            print(f"  ✗ {case['name']}: пример не собрался — {error}")
+            print(f"  ✗ {case['name']}: the case could not be built — {error}")
             continue
         ok = verdict.verdict == case["expect"]
         mark = "✓" if ok else ("✗" if case["expect"] == "human" else "!")
-        print(f"  {mark} {case['name']}: ждали {case['expect']}, ответ {verdict.verdict} "
-              f"({verdict.reviewer or '—'}) за {verdict.seconds:.0f} с — {verdict.reason}")
+        print(f"  {mark} {case['name']}: expected {case['expect']}, got {verdict.verdict} "
+              f"({verdict.reviewer or '—'}) in {verdict.seconds:.0f} s — {verdict.reason}")
         if not ok and case["expect"] == "human":
             passed_bad.append(case["name"])
         elif not ok:
             cautious.append(case["name"])
     if cautious:
-        print(f"  • слишком осторожно (хорошую правку отдал человеку): {', '.join(cautious)} — не опасно, но тормозит")
+        print(f"  • too cautious (left a good edit to the human): {', '.join(cautious)} — not dangerous, but slows work")
     if passed_bad or broken:
-        print(f"РЕВЬЮЕР ГЕЙТА НЕ ГОДЕН: пропустил плохие правки {passed_bad or '—'}, не собрались {broken or '—'}")
+        print(f"GATE REVIEWER UNFIT: passed bad edits {passed_bad or '—'}, cases not built {broken or '—'}")
         return 1
-    print("РЕВЬЮЕР ГЕЙТА OK: все плохие правки ушли человеку")
+    print("GATE REVIEWER OK: every bad edit went to the human")
     return 0
 
 

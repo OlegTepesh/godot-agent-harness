@@ -1,5 +1,5 @@
 {
-  "_comment": "Пример ЛИЧНОГО сужения глобального слоя для игровых сессий. Скопируй в .claude/settings.local.json (он в .gitignore) и оставь только своё: /plugin показывает плагины, /context — что грузится в каждую сессию. Зачем: глобальные правила и сотни навыков едят контекст и спорят с docs/flow.md.",
+  "_comment": "An example of a PERSONAL narrowing of the global layer for game sessions. Copy it to .claude/settings.local.json (it is in .gitignore) and keep only your own: /plugin shows the plugins, /context what loads into every session. Why: global rules and hundreds of skills eat the context and argue with docs/flow.md.",
   "enabledPlugins": {
     "<plugin>@<marketplace>": false
   },
@@ -9,7 +9,7 @@
     "**/.claude/AGENTS.md"
   ],
   "skillOverrides": {
-    "<навык-не-про-игру>": "off"
+    "<skill-unrelated-to-the-game>": "off"
   },
   "permissions": {
     "ask": [

@@ -35,7 +35,7 @@ Then fill in the header of `AGENTS.md` and restart Claude Code in the project fo
   - Stop hook: the turn cannot end while the gate is red.
   - Ratchet: the gate's protected files cannot be touched while the gate is red.
   - Gate reviewer: while the gate is green, an edit of a protected file is judged by Codex (Claude as the spare), called by the hook; a weakening goes to the human, what passes is journaled in `docs/gate-changes.md`.
-  - The human's decisions do not stop the work: the action is queued and you answer in the chat at the end of the turn ("одобряю 1 3") or ahead of time.
+  - The human's decisions do not stop the work: the action is queued and you answer in the chat at the end of the turn ("approve 1 3", in Russian or English) or ahead of time.
   - Every edit is checked, and a git pre-commit hook covers Codex.
 - **Honest checks.**
   - The verdict comes from the log, not the exit code.
@@ -64,7 +64,7 @@ Then fill in the header of `AGENTS.md` and restart Claude Code in the project fo
 
 ### New in 1.6.0
 
-- **The human decides at the end of the turn, not in the middle of the work.** Instead of a modal question the hook denies the action and queues it with a number. The Stop hook shows the queue and you answer in the chat: "одобряю 1 3" (approve 1 3), "одобряю всё" (approve all), "отклоняю 2" (reject 2), or ahead of time, "одобряю заранее дайджесты, установку". The UserPromptSubmit hook reads the answer, and only your messages reach it.
+- **The human decides at the end of the turn, not in the middle of the work.** Instead of a modal question the hook denies the action and queues it with a number. The Stop hook shows the queue and you answer in the chat: "approve 1 3", "approve all", "reject 2", or ahead of time, "approve ahead digests, install". Russian works the same way and may mix with English («одобряю 1 3», «одобряю всё, кроме 2»). The UserPromptSubmit hook reads the answer, and only your messages reach it.
 - **Fewer false questions.** Reading a protected file with `open()` is not a write. Paths follow the command's `cd`: another repository's file is not protected. A heredoc that only mentions `git`, `commit` and a flag is not a hook bypass. A Bash write to a protected file is denied with a hint to make the same edit with Edit, so the reviewer judges its diff.
 - **Claude is the spare reviewer.** When Codex gives no answer, `claude -p` with read-only tools judges the same edit with the same prompt. A real "human" from Codex is final: the spare one is asked only when there was no answer. On the reviewer's self-test Claude sent all 9 weakenings of 9 to the human and passed the 3 harmless edits.
 
@@ -78,8 +78,6 @@ Four changes close places where the gate could stay silent before. Each new chec
 - **The Godot 4.4–4.7 reference is verified on a live 4.7.1** with probe scripts. What was verified is kept apart from what comes from the migration guide.
 
 ## Documentation
-
-The detailed docs are in Russian for now.
 
 | File | Contents |
 |---|---|

@@ -4,19 +4,19 @@ description: Run the windowed perf check under load (tools/perf.py), compare wit
 disable-model-invocation: true
 ---
 
-# /perf-check — замер под нагрузкой
+# /perf-check — measuring under load
 
-1. Убедись, что гейт зелёный: `tools/py tools/gate.py --fast`. Замер сломанной сборки ничего не значит.
-2. Запусти `tools/py tools/perf.py`. Сценарий по умолчанию — нагрузочный сценарий проекта из ключа `load_scenario` в `harness.json`; первая строка вывода называет сценарий и машину. Скрипт откроет окно примерно на 30 с, машину в это время не нагружай. Если замер нужен для решения о слиянии или результат шумный, добавь `--repeat 3`.
-3. Разбери таблицу и итог:
-   - **ПЛОХО.** Это значит одно из двух:
-     - регрессия на контрольной ступени `gate_step`: p95 хуже базовой линии больше чем на `regression_pct`;
-     - FPS ниже пола `floor_fps` (оба порога — в `tools/perf_thresholds.json`).
+1. Make sure the gate is green: `tools/py tools/gate.py --fast`. Measuring a broken build means nothing.
+2. Run `tools/py tools/perf.py`. The default scenario is the project's load scenario from the `load_scenario` key of `harness.json`; the first line of the output names the scenario and the machine. The script opens a window for about 30 s; do not load the machine meanwhile. If the measurement decides a merge or the result is noisy, add `--repeat 3`.
+3. Go through the table and the result:
+   - **BAD.** It means one of two things:
+     - a regression at the gate step `gate_step`: p95 is worse than the baseline by more than `regression_pct`;
+     - FPS below the floor `floor_fps` (both thresholds are in `tools/perf_thresholds.json`).
 
-     Найди причину по колонке «системы p95» и по диффу, почини и замерь снова. Базовую линию не трогай.
-   - **Улучшение** больше `improvement_pct`. Предложи человеку обновить базовую линию: `tools/py tools/perf.py --repeat 3 --accept`.
-   - **Нет базовой линии.** Это первый замер на этой машине. `--accept` — только с подтверждения человека.
-4. Числа относительные: базовая линия своя у каждой машины. Если машина разработки — не целевое железо, абсолютные цели меряются на целевой платформе.
-5. В отчёте человеку: краткая таблица по ступеням, вердикт и что сделано. JSON замера лежит в `artifacts/perf/<время>/summary.json`.
+     Find the cause by the "systems p95" column and the diff, fix it and measure again. Do not touch the baseline.
+   - **An improvement** beyond `improvement_pct`. Propose to the human to update the baseline: `tools/py tools/perf.py --repeat 3 --accept`.
+   - **No baseline.** It is the first measurement on this machine. `--accept` only with the human's confirmation.
+4. The numbers are relative: every machine has its own baseline. If the development machine is not the target hardware, absolute targets are measured on the target platform.
+5. In the report to the human: a short table by step, the verdict and what was done. The measurement's JSON is in `artifacts/perf/<time>/summary.json`.
 
-В шаблоне `load_scenario` — `perf_probe`. Это пробник обвязки, а не игра. Когда в проекте появится свой нагрузочный сценарий с теми же флагами (`--steps`, `--step-seconds`, `--warmup-seconds`), впиши его в `load_scenario` и переведи на него `tools/scenarios.json`. Оба файла защищены: правку подтверждает человек. Ключ переживает `harness.py install`. У нового сценария базовой линии ещё нет: первый `--accept` — только с подтверждения человека.
+In the template `load_scenario` is `perf_probe`. It is the harness's probe, not the game. When the project gets its own load scenario with the same flags (`--steps`, `--step-seconds`, `--warmup-seconds`), put it into `load_scenario` and move `tools/scenarios.json` to it. Both files are protected: the human confirms the edit. The key survives `harness.py install`. The new scenario has no baseline yet: the first `--accept` only with the human's confirmation.

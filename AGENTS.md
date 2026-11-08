@@ -1,88 +1,89 @@
-# <Название игры> — правила для агентов
+# <Game title> — rules for agents
 
-<Одно-три предложения: жанр, стиль, масштаб (сколько объектов в кадре), целевые платформы, на чём идёт разработка. Почти весь код пишет агент.>
+<One to three sentences: genre, style, scale (how many objects on screen), target platforms, what development runs on. An agent writes almost all of the code.>
 
-Документы проекта: <концепция — PROJECT.md, графика — …>.
+Project documents: <concept — PROJECT.md, graphics — …>.
 
-<!-- godot-harness:start — секцию обновляет `harness.py install`; проектное пиши выше или ниже маркеров -->
-**Порядок работы — `docs/flow.md`. Он обязателен для Claude Code и Codex.** Устройство обвязки описано в `docs/harness.md`.
+<!-- godot-harness:start — `harness.py install` updates this section; write project text above or below the markers -->
+**The workflow is `docs/flow.md`. It is mandatory for Claude Code and Codex.** How the harness works is described in `docs/harness.md`.
 
-## Стек
+## Stack
 
-- Godot 4.7.1 без .NET, строгий GDScript. Godot запускается только через `tools/`: там таймаут, очередь и разбор лога.
-- Пути проекта (папка Godot, код игры, тяжёлые папки, бинарник) заданы в `harness.json`.
-- Справочник по 4.7 и ловушкам — `docs/godot47.md`. Не пиши API по памяти о Godot 3.
-- Python-обвязка запускается так: `tools/py tools/<скрипт>.py` (venv в `tools/.venv`: Python 3.10+ и Pillow).
+- Godot 4.7.1 without .NET, strict GDScript. Godot runs only through `tools/`: they hold the timeout, the queue and the log parsing.
+- The project's paths (the Godot folder, the game code, heavy folders, the binary) are set in `harness.json`.
+- The 4.7 reference and pitfalls — `docs/godot47.md`. Do not write API from memory of Godot 3.
+- The Python harness runs as `tools/py tools/<script>.py` (the venv is `tools/.venv`: Python 3.10+ and Pillow).
 
-## Команды
+## Commands
 
-| Что | Команда |
+| What | Command |
 |---|---|
-| Быстрый гейт (тот же, что в Stop-хуке и pre-commit) | `tools/py tools/gate.py --fast` |
-| Полный гейт (конец фичи, перед версией) | `tools/py tools/gate.py --full` |
-| Проверка одного файла | `tools/py tools/check_file.py <путь>` |
-| Сценарий харнесса без окна | `tools/py tools/godot.py run --marker "HARNESS RESULT:" -- --fixed-fps 60 -- --scenario=<имя> --seed=1` |
-| Перф под нагрузкой (окно, около 30 с; сценарий по умолчанию — `load_scenario` из `harness.json`) | `tools/py tools/perf.py` |
-| Кадры и контактный лист | `tools/py tools/capture.py --scenario <имя>` |
-| Произвольный запуск Godot | `tools/py tools/godot.py run [--window] -- <аргументы>` |
-| Версия тяжёлых файлов | `tools/py tools/snapshot.py create vX.Y_slug --note "…"` |
-| Эталоны дайджестов только для новых сценариев (без вопроса) | `tools/py tools/gate.py --accept-new-digests` |
-| Самотест ревьюера гейта (несколько минут, квота Codex) | `tools/py tools/gate_reviewer.py --self-test` |
+| Fast gate (the same as in the Stop hook and pre-commit) | `tools/py tools/gate.py --fast` |
+| Full gate (end of a feature, before a version) | `tools/py tools/gate.py --full` |
+| Check one file | `tools/py tools/check_file.py <path>` |
+| A harness scenario without a window | `tools/py tools/godot.py run --marker "HARNESS RESULT:" -- --fixed-fps 60 -- --scenario=<name> --seed=1` |
+| Perf under load (a window, about 30 s; the default scenario is `load_scenario` of `harness.json`) | `tools/py tools/perf.py` |
+| Frames and a contact sheet | `tools/py tools/capture.py --scenario <name>` |
+| Any Godot run | `tools/py tools/godot.py run [--window] -- <arguments>` |
+| A version of the heavy files | `tools/py tools/snapshot.py create vX.Y_slug --note "…"` |
+| Reference digests for new scenarios only (no question) | `tools/py tools/gate.py --accept-new-digests` |
+| Decisions waiting for the human | `tools/py tools/approvals.py` |
+| Gate reviewer self-test (a few minutes, the reviewer's quota) | `tools/py tools/gate_reviewer.py --self-test` |
 
-## Инварианты кода
+## Code invariants
 
-Их проверяют гейт, линтер и тесты.
+The gate, the linter and the tests check them.
 
-- **Строгая типизация везде.** Предупреждения повышены до Error. Пиши `var hp: int = data["hp"]`, а не `int(data["hp"])`: второе — ошибка.
-- **Случайность в коде игры — только через `Rng`.** Файл задаётся параметром `rng_owner` в `harness.json`. Глобальные `randf()`, `randi()` и `randomize()` в `game_code_dir` запрещены линтером. Только так сид воспроизводит прогон.
-- **Детерминированная логика при фиксированном тике.** Сценарии гоняются с `--fixed-fps`, поэтому логика не должна зависеть от реального времени и FPS.
-- **У каждой системы есть `debug_state() -> Dictionary`** для JSON-дампа харнесса.
-- **Сцены.**
-  - `.tscn` держи маленькими, сложное собирай кодом.
-  - UID не выдумывай: в `ext_resource` пиши путь без `uid`.
-  - `.godot/` и `.import` не трогай.
-  - Свой код не клади в `res://addons`: туда строгие проверки не доходят.
+- **Strict typing everywhere.** Warnings are raised to Error. Write `var hp: int = data["hp"]`, not `int(data["hp"])`: the second is an error.
+- **Randomness in game code only through `Rng`.** The file is set by `rng_owner` in `harness.json`. Global `randf()`, `randi()` and `randomize()` in `game_code_dir` are forbidden by the linter. Only this way does a seed reproduce a run.
+- **Deterministic logic on a fixed tick.** Scenarios run with `--fixed-fps`, so the logic must not depend on real time or FPS.
+- **Every system has `debug_state() -> Dictionary`** for the harness's JSON dump.
+- **Scenes.**
+  - Keep `.tscn` files small, build complex things in code.
+  - Do not invent UIDs: write the path without `uid` in `ext_resource`.
+  - Do not touch `.godot/` and `.import` files.
+  - Do not put your own code in `res://addons`: the strict checks do not reach it.
 
-## Где что лежит
+## Where things are
 
-| Путь | Что там |
+| Path | What is there |
 |---|---|
-| `<godot_dir>/src/` | код игры |
-| `<godot_dir>/harness/` | обвязка внутри игры; сценарии — в `harness/scenarios/` |
-| `<godot_dir>/tests/unit/` и `<godot_dir>/tests/integration/` | тесты GdUnit4 |
-| `tools/` | Python-обвязка |
-| `artifacts/` | логи, кадры, замеры (не в git) |
-| `versions/` | снимки тяжёлых файлов (не в git) |
-| `docs/` | порядок работы, решения, спецификации |
+| `<godot_dir>/src/` | game code |
+| `<godot_dir>/harness/` | the in-game harness; scenarios are in `harness/scenarios/` |
+| `<godot_dir>/tests/unit/` and `<godot_dir>/tests/integration/` | GdUnit4 tests |
+| `tools/` | the Python harness |
+| `artifacts/` | logs, frames, measurements (not in git) |
+| `versions/` | snapshots of the heavy files (not in git) |
+| `docs/` | workflow, decisions, specs |
 
-## Защищённые файлы
+## Protected files
 
-Это гейт, хуки, эталоны и пороги:
+These are the gate, the hooks, the baselines and the thresholds:
 
 - `harness.json`;
-- скрипты `tools/{common,godot,gate,check_file,guard,lint_resources,perf,gate_reviewer}.py`;
+- the scripts `tools/{common,godot,gate,check_file,guard,lint_resources,perf,gate_reviewer,approvals}.py`;
 - `tools/scenarios.json`, `tools/perf_thresholds.json`, `tools/log_allowlist.txt`;
-- промпт и самотест ревьюера гейта: `tools/gate_reviewer.md`, `tools/gate_reviewer_fixtures.json`;
-- папки `tools/gate_fixtures/`, `tools/baselines/`, `tools/githooks/`;
+- the gate reviewer's prompt and self-test: `tools/gate_reviewer.md`, `tools/gate_reviewer_fixtures.json`;
+- the folders `tools/gate_fixtures/`, `tools/baselines/`, `tools/githooks/`;
 - `.claude/settings.json`;
-- журнал `docs/gate-changes.md`;
-- ядро харнесса (`harness.gd`, `harness_scenario.gd`, `harness_perf.gd`, `check_all.gd`);
-- секция `[debug]` в `project.godot`.
+- the journal `docs/gate-changes.md`;
+- the harness core (`harness.gd`, `harness_scenario.gd`, `harness_perf.gd`, `check_all.gd`);
+- the `[debug]` section of `project.godot`.
 
-Их не ослабляют ради зелёного цвета. Пока гейт красный, правку запрещает хук. Пока зелёный, решение принимается так:
+They are not weakened to get green. While the gate is red, the hook forbids editing them. While it is green, the decision goes like this:
 
-- **Правка только ужесточает гейт — проходит без вопроса.** Это новый сценарий или сид в `tools/scenarios.json`, более строгий порог в `tools/perf_thresholds.json`, новый сломанный пример в `tools/gate_fixtures/`. Эталоны только для новых сценариев принимает `gate.py --accept-new-digests`.
-- **Механизм защиты, настройки и эталоны — только человек.** Это `guard.py`, `common.py`, ревьюер и его файлы, `approvals.py`, `harness.json`, `.claude/settings.json`, `tools/baselines/`, журнал. Изменение существующего дайджеста — тоже человек: это решение о балансе. `harness.py install`, удаление и откат защищённого файла — тоже человек: дифф заранее неизвестен. Запись в защищённый файл через Bash хук не пропускает: ту же правку делают через Edit или Write.
-- **Остальное смотрит ревьюер гейта** — Codex с фиксированным промптом. Его вызывает хук, а не агент. Ревьюер пропускает правку, которая не ослабляет ни одной проверки, остальное отдаёт человеку. Всё пропущенное записывается в `docs/gate-changes.md`, человек читает журнал в конце фичи. Если Codex не ответил, правку смотрит запасной ревьюер — Claude. Не ответили оба или стоит `"gate_reviewer": "off"` — решает человек.
-- **Решение человека не останавливает работу.** Хук отказывает и ставит действие в очередь с номером, агент делает остальное и перечисляет отложенное в отчёте. Человек отвечает в чате «одобряю 1 3» или заранее — «одобряю заранее дайджесты». Агент повторяет одобренное действие (`docs/harness.md`, «Решения человека»).
+- **An edit that only tightens the gate passes without a question.** That is a new scenario or seed in `tools/scenarios.json`, a stricter threshold in `tools/perf_thresholds.json`, a new broken example in `tools/gate_fixtures/`. Baselines for new scenarios only are accepted by `gate.py --accept-new-digests`.
+- **The protection mechanism, the settings and the baselines — the human only.** That is `guard.py`, `common.py`, the reviewer and its files, `approvals.py`, `harness.json`, `.claude/settings.json`, `tools/baselines/`, the journal. Changing an existing digest is the human's too: it is a decision on balance. `harness.py install` and removing or restoring a protected file are the human's too: their diff is unknown in advance. The hook does not let a Bash write to a protected file through: the same edit is made with Edit or Write.
+- **Everything else goes to the gate reviewer** — Codex with a fixed prompt. The hook calls it, not the agent. The reviewer passes an edit that weakens no check and leaves the rest to the human. Everything it passes is journaled in `docs/gate-changes.md`, the human reads the journal at the end of a feature. If Codex gives no answer, the spare reviewer — Claude — judges the edit. Neither answered, or `"gate_reviewer": "off"` — the human decides.
+- **The human's decision does not stop the work.** The hook denies the action and queues it with a number; the agent does the rest and lists what waits in its report. The human answers in the chat in Russian or English — "approve 1 3" / «одобряю 1 3», or ahead of time, "approve ahead digests" / «одобряю заранее дайджесты». The agent repeats the approved action (`docs/harness.md`, "Human decisions").
 
-## Запреты
+## Prohibitions
 
-- Godot-MCP, пакеты на десятки навыков и gdformat не ставить. Причины — в `docs/why-not-mcp.md`.
-- Платную генерацию (3D, картинки, звук через внешние API) запускать только после оценки цены и «да» человека.
-- Не обходить git-хуки (`--no-verify`) и не запускать Godot мимо `tools/`.
+- Do not install Godot-MCP, packs of dozens of skills or gdformat. The reasons are in `docs/why-not-mcp.md`.
+- Paid generation (3D, images, sound through external APIs) runs only after a price estimate and the human's "yes".
+- Do not bypass git hooks (`--no-verify`) and do not run Godot around `tools/`.
 <!-- godot-harness:end -->
 
-## Инварианты проекта
+## Project invariants
 
-<Правила этой игры: архитектура массовых объектов, бюджет на кадр, стиль графики, запреты по стилю и т. п.>
+<The rules of this game: the architecture of mass objects, the frame budget, the graphics style, style prohibitions and so on.>

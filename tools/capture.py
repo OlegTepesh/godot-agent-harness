@@ -54,7 +54,7 @@ _OVERRIDE_SECTION = re.compile(rf"{re.escape(_OVERRIDE_START)}.*?{re.escape(_OVE
 def resolution(text: str) -> tuple[int, int]:
     match = re.fullmatch(r"([1-9]\d*)x([1-9]\d*)", text)
     if not match:
-        raise argparse.ArgumentTypeError(f"нужно ШИРИНАxВЫСОТА, например 1280x720, а не {text!r}")
+        raise argparse.ArgumentTypeError(f"WIDTHxHEIGHT is needed, e.g. 1280x720, not {text!r}")
     return int(match.group(1)), int(match.group(2))
 
 
@@ -140,7 +140,7 @@ def main() -> int:
     if not result.ok or not frames:
         print(result.summary())
         if not frames:
-            print("  кадров нет: Movie Maker ничего не записал")
+            print("  no frames: Movie Maker wrote nothing")
         return 3
 
     with Image.open(frames[0]) as first:
@@ -169,17 +169,17 @@ def main() -> int:
         "failures": state.get("failures", []),
     }
     write_json(run_dir / "summary.json", summary)
-    print(f"capture {args.scenario} seed={args.seed}: {len(frames)} кадров, на листе {len(summary['picked'])}, "
-          f"харнесс {verdict}")
+    print(f"capture {args.scenario} seed={args.seed}: {len(frames)} frames, {len(summary['picked'])} on the sheet, "
+          f"harness {verdict}")
     if frame_size != (width, height):
-        print(f"  ВНИМАНИЕ: кадры {frame_size[0]}x{frame_size[1]}, а заказано {width}x{height}: "
-              f"Movie Maker не взял размер из {rel(OVERRIDE)}")
+        print(f"  WARNING: frames are {frame_size[0]}x{frame_size[1]}, {width}x{height} was asked: "
+              f"Movie Maker did not take the size from {rel(OVERRIDE)}")
     for first, last in frozen:
-        print(f"  ВНИМАНИЕ: кадры {first}…{last} одинаковые ({last - first + 1} подряд). Если сцена в это время "
-              "должна двигаться, окно не рисовалось (другой рабочий стол, сон экрана) — сними заново")
-    print(f"  лист: {rel(sheet)}")
-    print(f"  сводка: {rel(run_dir / 'summary.json')}")
-    print("  Картинку смотрит субагент visual-reviewer, не основной агент.")
+        print(f"  WARNING: frames {first}…{last} are identical ({last - first + 1} in a row). If the scene should "
+              "move then, the window was not drawn (another desktop, the screen asleep) — capture again")
+    print(f"  sheet: {rel(sheet)}")
+    print(f"  summary: {rel(run_dir / 'summary.json')}")
+    print("  The visual-reviewer subagent looks at the image, not the main agent.")
     return 0 if verdict == "PASS" else 1
 
 

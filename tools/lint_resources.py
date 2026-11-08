@@ -95,33 +95,33 @@ def _lint_resource(path: Path, game: Path) -> list[LintIssue]:
         table = ext_ids if kind == "ext" else sub_ids
         if ref not in table:
             label = "ExtResource" if kind == "ext" else "SubResource"
-            issues.append(LintIssue(name, number, f'{label}("{ref}") ссылается на несуществующий id'))
+            issues.append(LintIssue(name, number, f'{label}("{ref}") refers to a missing id'))
     return issues
 
 
 def _check_ext(attrs: dict[str, str], name: str, number: int, game: Path) -> list[LintIssue]:
     res_path = attrs.get("path", "")
     if not res_path.startswith("res://"):
-        return [LintIssue(name, number, f"ext_resource без res:// пути: {res_path!r}")]
+        return [LintIssue(name, number, f"ext_resource without a res:// path: {res_path!r}")]
     target = res_to_path(res_path, game)
     if not target.exists():
-        return [LintIssue(name, number, f"ext_resource указывает на несуществующий файл {res_path}")]
+        return [LintIssue(name, number, f"ext_resource points to a missing file {res_path}")]
     uid = attrs.get("uid")
     known = _known_uid(target)
     if uid and known and uid != known:
-        return [LintIssue(name, number, f"UID {uid} не совпадает с UID файла {res_path} ({known}); "
-                                        "не выдумывай UID — пиши путь без uid")]
+        return [LintIssue(name, number, f"UID {uid} does not match the UID of {res_path} ({known}); "
+                                        "do not invent UIDs — write the path without uid")]
     if uid and not known:
-        return [LintIssue(name, number, f"UID {uid} для {res_path} нигде не записан — убери uid, оставь путь")]
+        return [LintIssue(name, number, f"UID {uid} of {res_path} is recorded nowhere — drop the uid, keep the path")]
     return []
 
 
 def _remember_id(ident: str | None, table: dict[str, int], name: str, number: int,
                  issues: list[LintIssue], label: str) -> None:
     if ident is None:
-        issues.append(LintIssue(name, number, f"{label} без id"))
+        issues.append(LintIssue(name, number, f"{label} without id"))
     elif ident in table:
-        issues.append(LintIssue(name, number, f'повтор id "{ident}" ({label}, первый на строке {table[ident]})'))
+        issues.append(LintIssue(name, number, f'duplicate id "{ident}" ({label}, first on line {table[ident]})'))
     else:
         table[ident] = number
 
@@ -135,7 +135,7 @@ def _check_node(attrs: dict[str, str], nodes: set[str], instanced: set[str],
     else:
         under_instance = any(parent == i or parent.startswith(i + "/") for i in instanced)
         if parent != "." and parent not in nodes and not under_instance:
-            return [LintIssue(name, number, f'нода "{node_name}": родитель "{parent}" не объявлен выше')]
+            return [LintIssue(name, number, f'node "{node_name}": parent "{parent}" is not declared above')]
         path = node_name if parent == "." else f"{parent}/{node_name}"
     nodes.add(path)
     if "instance" in attrs or attrs.get("instance_placeholder"):
@@ -146,17 +146,17 @@ def _check_node(attrs: dict[str, str], nodes: set[str], instanced: set[str],
 def _lint_script(path: Path, game: Path) -> list[LintIssue]:
     name = rel(path)
     text = path.read_text(encoding="utf-8", errors="replace")
-    issues = [LintIssue(name, n, f"синтаксис Godot 3: «{token}» → {hint}") for n, token, hint in godot3_issues(text)]
+    issues = [LintIssue(name, n, f"Godot 3 syntax: \"{token}\" → {hint}") for n, token, hint in godot3_issues(text)]
     in_project = path.resolve().relative_to(game.resolve()).as_posix()
     if in_project.startswith(GAME_CODE_DIR + "/") and in_project != RNG_OWNER:
         for number, line in enumerate(text.splitlines(), 1):
             code = code_only(line)
             match = GLOBAL_RNG.search(code)
             if match:
-                issues.append(LintIssue(name, number, f"глобальный {match.group(1)}() в коде игры — только через Rng "
-                                                      f"({RNG_OWNER}), иначе сид не воспроизводит прогон"))
+                issues.append(LintIssue(name, number, f"global {match.group(1)}() in game code — only through Rng "
+                                                      f"({RNG_OWNER}), otherwise the seed does not reproduce the run"))
             if "RandomNumberGenerator.new(" in code:
-                issues.append(LintIssue(name, number, "свой RandomNumberGenerator в коде игры — используй Rng"))
+                issues.append(LintIssue(name, number, "own RandomNumberGenerator in game code — use Rng"))
     return issues
 
 
@@ -170,7 +170,7 @@ def main(argv: list[str]) -> int:
         issues = lint_tree()
     for issue in issues:
         print(issue)
-    print(f"lint: {len(issues)} проблем")
+    print(f"lint: {len(issues)} problems")
     return 1 if issues else 0
 
 

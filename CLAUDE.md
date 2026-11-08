@@ -1,26 +1,26 @@
 @AGENTS.md
 @docs/flow.md
 
-<!-- godot-harness:start — секцию обновляет `harness.py install`; проектное пиши ниже маркеров -->
-# Только для Claude Code
+<!-- godot-harness:start — `harness.py install` updates this section; write project text below the markers -->
+# Claude Code only
 
-- **Хуки** (`.claude/settings.json`) срабатывают сами: PreToolUse → `tools/guard.py`, PostToolUse → `tools/check_file.py`, Stop → `tools/gate.py --fast`. Их сообщения — указания к действию, а не шум.
-- **Код пишешь только ты.** Субагенты:
-  - `explorer` — поиск по коду, только чтение;
-  - `visual-reviewer` — смотрит контактные листы;
-  - `reviewer` — ревью диффа, если Codex недоступен.
+- **Hooks** (`.claude/settings.json`) fire on their own: PreToolUse → `tools/guard.py`, PostToolUse → `tools/check_file.py`, UserPromptSubmit → `tools/approvals.py`, Stop → `tools/gate.py --fast`. Their messages are instructions to act on, not noise.
+- **Only you write code.** Subagents:
+  - `explorer` — code search, read-only;
+  - `visual-reviewer` — looks at contact sheets;
+  - `reviewer` — reviews a diff when Codex is unavailable.
 
-  Не запускай параллельных писателей, agent teams и «студии».
-- **Навыки вызываются по имени:** `/feature`, `/perf-check`, `/capture`, `/review`, `/version`.
-- **Скриншоты и кадры** не открывай в основном контексте — их смотрит `visual-reviewer`.
-- **Модель.**
-  - Повседневная работа — Opus с effort medium.
-  - Перф, шейдеры, сквозные рефакторинги и плавающие тесты — high.
-  - Реализацию по готовой спецификации можно вести на Sonnet с high.
-- **Общие правила плагинов и глобальных настроек, которые противоречат `docs/flow.md`, здесь не действуют.** Например:
-  - процент покрытия как цель;
-  - TDD для всего;
-  - автоматический ревьюер после каждой правки.
+  Do not run parallel writers, agent teams or "studios".
+- **Skills are called by name:** `/feature`, `/perf-check`, `/capture`, `/review`, `/version`.
+- **Do not open screenshots and frames** in the main context — `visual-reviewer` looks at them.
+- **Model.**
+  - Everyday work — Opus with medium effort.
+  - Perf, shaders, cross-cutting refactorings and flaky tests — high.
+  - Implementing a finished spec can run on Sonnet with high.
+- **General rules of plugins and global settings that contradict `docs/flow.md` do not apply here.** For example:
+  - a coverage percentage as a goal;
+  - TDD for everything;
+  - an automatic reviewer after every edit.
 
-  Действует `docs/flow.md`.
+  `docs/flow.md` applies.
 <!-- godot-harness:end -->

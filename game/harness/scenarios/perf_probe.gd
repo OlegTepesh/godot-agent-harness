@@ -84,8 +84,8 @@ func digest_source() -> Dictionary:
 func evaluate(state: Dictionary) -> void:
 	var travelled: float = state["travelled_m"]
 	var steps_reached: int = state["steps_reached"]
-	expect(travelled > 1.0, "объекты не двигались — симуляция не шла")
-	expect(steps_reached == _steps.size(), "пройдены не все ступени нагрузки")
+	expect(travelled > 1.0, "the objects did not move — the simulation was not running")
+	expect(steps_reached == _steps.size(), "not every load step was reached")
 
 
 func _spawn(max_count: int) -> void:

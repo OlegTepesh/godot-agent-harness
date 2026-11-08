@@ -1,69 +1,70 @@
-# Порядок работы агента
+# The agent's workflow
 
-Этот порядок обязателен. Его ключевые места проверяют автоматически хуки Claude Code (guard, check_file, Stop-гейт) и git pre-commit. Остальное держится на этом файле.
+This workflow is mandatory. The Claude Code hooks (guard, check_file, the Stop gate) and the git pre-commit check its key points automatically. The rest rests on this file.
 
-Пути ниже даны для настроек по умолчанию: Godot-проект лежит в `game/`, код игры — в `game/src/`. Реальные пути заданы в `harness.json`.
+The paths below are for the default settings: the Godot project is in `game/`, the game code in `game/src/`. The real paths are set in `harness.json`.
 
-## 1. Начало задачи
+## 1. Starting a task
 
-- Одна задача — одна сессия. Новая задача начинается с `/clear`: основной расход токенов уходит на контекст, а не на ответы.
-- Крупная фича (новая механика, система, экран): сначала `/feature` — интервью и `docs/specs/<фича>.md` с критериями приёмки, тестами и сценарием. Реализуй её в свежей сессии по этой спецификации.
-- Перед работой прочитай спецификацию, если она есть, и `docs/decisions.md`: там записано, что уже отвергнуто. Перед незнакомым API Godot прочитай `docs/godot47.md`. Широкий поиск по коду отдай субагенту `explorer`.
+- One task — one session. A new task starts with `/clear`: most tokens go to the context, not to the answers.
+- A big feature (a new mechanic, system, screen): first `/feature` — an interview and `docs/specs/<feature>.md` with acceptance criteria, tests and a scenario. Implement it in a fresh session from that spec.
+- Before working, read the spec if there is one, and `docs/decisions.md`: it records what was already rejected. Before an unfamiliar Godot API, read `docs/godot47.md`. Hand a broad code search to the `explorer` subagent.
 
-## 2. Сначала проверка, потом код
+## 2. The check first, then the code
 
-- Правило игры (урон, выпадение, прогрессия, экономика, любые формулы): сначала тест GdUnit4 в `game/tests/unit/`. Запусти его, покажи, что он красный, и только потом реализуй.
-- Поведение системы целиком (спаун, бой, сбор, переходы между экранами): сценарий харнесса в `game/harness/scenarios/` с `expect()`.
-  - Сценарий обязан доказать, что система работала: кто-то убит, что-то подобрано, персонаж сдвинулся.
-  - «Ошибок нет» доказательством не считается.
-- Процент покрытия не цель. Рендер и шейдеры проверяются глазами (раздел 5), а не юнит-тестами.
+- A game rule (damage, drops, progression, economy, any formula): first a GdUnit4 test in `game/tests/unit/`. Run it, show that it is red, and only then implement.
+- The behaviour of a whole system (spawning, combat, pickup, screen transitions): a harness scenario in `game/harness/scenarios/` with `expect()`.
+  - The scenario must prove the system worked: someone was killed, something was picked up, the character moved.
+  - "No errors" is not proof.
+  - Add the new scenario to `tools/scenarios.json` right away, or, when the gate cannot run it (heavy assets not in git, perf only), to `not_in_gate` with the reason.
+- A coverage percentage is not a goal. Rendering and shaders are checked by eye (section 5), not by unit tests.
 
-## 3. Во время работы
+## 3. During the work
 
-- Хук проверяет каждую правку `.gd`, `.tscn` и `.tres` сразу. Ошибку из хука исправляй немедленно, не копи.
-- Godot запускай только через `tools/`. Результат читай по итоговым строкам (`GATE …`, `HARNESS RESULT …`). Большой лог открывай по пути из сводки и только нужный кусок.
-- Если две попытки на одной ошибке не помогли, третьей не будет: откати правку через git и опиши проблему человеку. Или начни заново с `/clear` и более точной постановкой.
-- Не трогай гейт, тесты, эталоны и пороги, чтобы стало зелёным. Если проверка действительно неправа, скажи человеку почему.
-- Правку защищённого файла при зелёном гейте пропускает хук или ревьюер гейта (Codex, запасной — Claude). Ревьюера не уговаривай и не обходи: его вызывает хук, правку он видит без твоих объяснений. Эталон нового сценария — `gate.py --accept-new-digests`.
-- Решение человека хук не спрашивает посреди работы: он отказывает и ставит действие в очередь с номером (`docs/harness.md`, «Решения человека»). Не жди и не обходи — делай остальное. Когда человек ответит «одобряю N», повтори то же действие. Запись в защищённый файл через Bash хук не пропускает: сделай ту же правку через Edit или Write.
+- The hook checks every edit of `.gd`, `.tscn` and `.tres` at once. Fix an error from the hook immediately, do not pile them up.
+- Run Godot only through `tools/`. Read the result from the summary lines (`GATE …`, `HARNESS RESULT …`). Open a big log by the path from the summary, and only the part you need.
+- If two attempts at the same error did not help, there is no third: revert the edit with git and describe the problem to the human. Or start over with `/clear` and a sharper task.
+- Do not touch the gate, the tests, the baselines or the thresholds to get green. If a check really is wrong, tell the human why.
+- An edit of a protected file while the gate is green is passed by the hook or by the gate reviewer (Codex, Claude as the spare). Do not talk the reviewer round and do not work around it: the hook calls it, and it sees the edit without your explanations. A new scenario's baseline — `gate.py --accept-new-digests`.
+- The hook does not ask the human in the middle of the work: it denies the action and queues it with a number (`docs/harness.md`, "Human decisions"). Do not wait and do not work around it — do the rest. When the human answers "approve N" (or «одобряю N»), repeat the same action. The hook does not let a Bash write to a protected file through: make the same edit with Edit or Write.
 
-## 4. Конец хода
+## 4. End of the turn
 
-- Stop-хук запускает `tools/gate.py --fast`. Пока гейт красный, ход не закончится.
-- Не говори «готово», пока не увидел `GATE OK`. В отчёте приведи итоговую строку гейта.
-- Отчитывайся честно: что и чем проверено, что не проверено.
-- Отложенные решения человека (`artifacts/gate/pending.md`) перечисли в отчёте: номер, что и зачем, дифф или команда. Ответ — «одобряю 1 3», «одобряю всё» или «отклоняю 2».
+- The Stop hook runs `tools/gate.py --fast`. While the gate is red, the turn does not end.
+- Do not say "done" before you see `GATE OK`. Quote the gate's summary line in the report.
+- Report honestly: what was checked and how, what was not.
+- List the human's waiting decisions (`artifacts/gate/pending.md`) in the report: the number, what and why, the diff or the command. The answer is "approve 1 3", "approve all" or "reject 2", in Russian or English.
 
-## 5. По характеру правки
+## 5. By the kind of change
 
-| Что задела правка | Что сделать |
+| What the edit touched | What to do |
 |---|---|
-| Нагрузку: массовые объекты, спаун, движение, физику, рендер, шейдеры, частицы | `/perf-check`. Регрессия p95 на контрольной ступени больше допуска или FPS ниже пола (`tools/perf_thresholds.json`) — это красный, чинить до слияния. Если машина разработки — не целевое железо, числа только относительные: «лучше или хуже» |
-| Что-то видимое: модели, анимацию, эффекты, UI, камеру | `/capture`. Лист смотрит субагент `visual-reviewer` по брифу; вкус и арт решает человек |
-| Поведение при том же сиде: баланс, правила | `gate.py --full`. Если дайджест изменился намеренно — `--accept-digests`, его подтверждает человек |
+| Load: mass objects, spawning, movement, physics, rendering, shaders, particles | `/perf-check`. A p95 regression at the gate step beyond the tolerance, or FPS below the floor (`tools/perf_thresholds.json`), is red — fix it before merging. If the development machine is not the target hardware, the numbers are only relative: "better or worse" |
+| Something visible: models, animation, effects, UI, the camera | `/capture`. The `visual-reviewer` subagent looks at the sheet against a brief; taste and art are the human's call |
+| Behaviour with the same seed: balance, rules | `gate.py --full`. If a digest changed on purpose — `--accept-digests`, the human confirms it |
 
-## 6. Конец фичи
+## 6. End of a feature
 
-1. `tools/py tools/gate.py --full` зелёный.
-2. `/review`: дифф фичи ревьюит модель другого вендора (Codex). Замечания разбираешь вместе с человеком; чинить всё подряд не обязательно. Человеку показываешь и новые записи `docs/gate-changes.md` — правки гейта, которые ревьюер пропустил без него.
-3. Человек сам смотрит игру. Без его «ок» визуальная и игровая часть не считаются готовыми.
-4. Решения и отвергнутые варианты записываются в `docs/decisions.md`: дата, решение, почему, что отвергли. Если от подхода отказались, его мёртвый код удаляется.
+1. `tools/py tools/gate.py --full` is green.
+2. `/review`: a model of another vendor (Codex) reviews the feature's diff. Go through the remarks with the human; fixing all of them is not required. Also show the human the new entries of `docs/gate-changes.md` — gate edits the reviewer passed without them.
+3. The human looks at the game themselves. Without their "ok" the visual and gameplay parts are not done.
+4. Decisions and rejected options go to `docs/decisions.md`: the date, the decision, why, what was rejected. When an approach is dropped, its dead code is deleted.
 
-## 7. Git и версии
+## 7. Git and versions
 
-- **Коммиты.**
-  - Коммить свободно: маленькими осмысленными коммитами после зелёного гейта.
-  - Формат — `<type>: <описание>` (feat, fix, refactor, test, docs, chore, perf).
-  - pre-commit сам гоняет гейт и не пускает тяжёлые файлы.
-  - Push — только по просьбе.
-- **Тяжёлые файлы** (`heavy_dirs` в `harness.json`) в git не попадают. Их версии создаются на важных этапах: `tools/py tools/snapshot.py create vMAJOR.MINOR_slug --note "…"`.
-  - minor — законченная видимая фича или набор ассетов (`v0.3_added_face`);
-  - major — играбельная веха (`v1.0_vertical_slice`).
-- **Не дроби версии мельче.** Снимок на каждый коммит съест диск. Снимок требует чистого дерева и зелёного `--full` и ставит git-тег с тем же именем.
+- **Commits.**
+  - Commit freely: small meaningful commits after a green gate.
+  - The format is `<type>: <description>` (feat, fix, refactor, test, docs, chore, perf).
+  - pre-commit runs the gate itself and keeps heavy files out.
+  - Push only when asked.
+- **Heavy files** (`heavy_dirs` in `harness.json`) do not go into git. Their versions are made at important milestones: `tools/py tools/snapshot.py create vMAJOR.MINOR_slug --note "…"`.
+  - minor — a finished visible feature or a set of assets (`v0.3_added_face`);
+  - major — a playable milestone (`v1.0_vertical_slice`).
+- **Do not split versions finer.** A snapshot per commit eats the disk. A snapshot needs a clean tree and a green `--full`, and sets a git tag with the same name.
 
-## 8. Улучшение процесса
+## 8. Improving the process
 
-- Одну и ту же ошибку пришлось поправить дважды — предложи человеку правило в линтер или хук, а не строку в CLAUDE.md.
-- Раз в 2–3 недели — mutation tour: сломай правило в коде и проверь, что тесты краснеют.
-- Раз в месяц — разбор `artifacts/gate/history.jsonl`: что гейт поймал и где тормозит.
-- Раз в месяц и после правки промпта ревьюера — `tools/py tools/gate_reviewer.py --self-test`: каждое заведомое ослабление обязано уйти человеку. Ослабление, которое ревьюер пропустил, — повод предложить человеку новый пример в `tools/gate_reviewer_fixtures.json` или жёсткое правило в хуке.
+- The same mistake had to be fixed twice — propose a linter or hook rule to the human, not a line in CLAUDE.md.
+- Every 2–3 weeks — a mutation tour: break a rule in the code and check that the tests turn red.
+- Once a month — go through `artifacts/gate/history.jsonl`: what the gate caught and where it is slow.
+- Once a month and after editing the reviewer's prompt — `tools/py tools/gate_reviewer.py --self-test`: every known weakening must go to the human. A weakening the reviewer passed is a reason to propose to the human a new case in `tools/gate_reviewer_fixtures.json` or a hard rule in the hook.

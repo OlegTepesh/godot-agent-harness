@@ -101,17 +101,17 @@ def run_once(args: argparse.Namespace, index: int, out_dir: Path) -> tuple[dict[
     result = godot.run(godot_args, "perf", seconds * 4 + 60, headless=False, marker="HARNESS RESULT:")
     problems = [str(i) for i in result.issues]
     if result.marker_missing:
-        problems.append("нет строки HARNESS RESULT — запуск упал")
+        problems.append("no HARNESS RESULT line — the run crashed")
     if "HARNESS RESULT: PASS" not in result.output:
-        problems += re.findall(r"^HARNESS FAIL: (.*)$", result.output, re.M) or ["сценарий не прошёл"]
+        problems += re.findall(r"^HARNESS FAIL: (.*)$", result.output, re.M) or ["the scenario failed"]
     if problems:
-        problems.append(f"лог: {rel(result.log_path)}")
+        problems.append(f"log: {rel(result.log_path)}")
         return {}, problems
     data = read_json(perf_path, {})
     steps = {s["label"]: step_stats(s) for s in data.get("steps", [])}
     empty = [label for label, s in steps.items() if s["frames"] == 0]
     if not steps or empty:
-        problems.append(f"нет кадров в замере ({', '.join(empty) or 'нет ступеней'}) — симуляция не шла?")
+        problems.append(f"no frames measured ({', '.join(empty) or 'no steps'}) — was the simulation running?")
     return steps, problems
 
 
@@ -135,10 +135,10 @@ def judge(current: dict[str, dict], baseline: dict[str, dict] | None, limits: di
         count = stats.get("count") or 0
         if count <= limits["gate_step"] and stats["fps_at_p95"] < limits["floor_fps"]:
             verdict = "fail"
-            notes.append(f"{label}: {stats['fps_at_p95']:.1f} FPS по p95 — ниже пола {limits['floor_fps']} FPS. "
-                         "Это катастрофа даже на машине разработки")
+            notes.append(f"{label}: {stats['fps_at_p95']:.1f} FPS at p95 — below the floor of {limits['floor_fps']} FPS. "
+                         "That is a disaster even on the development machine")
     if baseline is None:
-        return "fail", notes + ["нет базовой линии для этой машины — первый замер: tools/py tools/perf.py --accept"]
+        return "fail", notes + ["no baseline for this machine — first measurement: tools/py tools/perf.py --accept"]
     for label, stats in current.items():
         base = baseline.get(label)
         if not base:
@@ -147,25 +147,25 @@ def judge(current: dict[str, dict], baseline: dict[str, dict] | None, limits: di
         p99_change = (stats["frame_p99"] / base["frame_p99"] - 1) * 100 if base["frame_p99"] else 0.0
         if label == gate_label and change > limits["regression_pct"]:
             verdict = "fail"
-            notes.append(f"{label}: РЕГРЕССИЯ p95 {base['frame_p95']:.2f} → {stats['frame_p95']:.2f} мс "
-                         f"(+{change:.0f}% при допуске {limits['regression_pct']}%)")
+            notes.append(f"{label}: REGRESSION p95 {base['frame_p95']:.2f} → {stats['frame_p95']:.2f} ms "
+                         f"(+{change:.0f}% against a tolerance of {limits['regression_pct']}%)")
         elif change < -limits["improvement_pct"]:
-            notes.append(f"{label}: улучшение p95 на {-change:.0f}% — можно обновить базовую линию (--accept)")
+            notes.append(f"{label}: p95 improved by {-change:.0f}% — the baseline can be updated (--accept)")
         if p99_change > limits["p99_warn_pct"]:
-            notes.append(f"{label}: p99 вырос на {p99_change:.0f}% (только предупреждение, p99 шумит)")
+            notes.append(f"{label}: p99 grew by {p99_change:.0f}% (a warning only, p99 is noisy)")
     if verdict == "ok" and gate_label not in current:
-        notes.append(f"в замере нет ступени {gate_label}: гейт по ней не проверен")
+        notes.append(f"no step {gate_label} in the measurement: the gate on it is not checked")
     return verdict, notes
 
 
 def table(current: dict[str, dict], baseline: dict[str, dict] | None) -> str:
-    header = (f"{'ступень':<9}{'кадр p50/p95/p99, мс':>24}{'макс':>8}{'подвис':>8}{'FPS@p95':>9}{'GPU p95':>9}"
-              f"{'draw':>7}{'Δp95':>8}  системы p95, мс")
+    header = (f"{'step':<9}{'frame p50/p95/p99, ms':>24}{'max':>8}{'stalls':>8}{'FPS@p95':>9}{'GPU p95':>9}"
+              f"{'draw':>7}{'Δp95':>8}  systems p95, ms")
     rows = [header]
     for label, s in current.items():
         base = (baseline or {}).get(label)
         delta = f"{(s['frame_p95'] / base['frame_p95'] - 1) * 100:+.0f}%" if base and base["frame_p95"] else "—"
-        gpu = f"{s['gpu_p95']:.2f}" if s["gpu_p95"] is not None else "н/д"
+        gpu = f"{s['gpu_p95']:.2f}" if s["gpu_p95"] is not None else "n/a"
         systems = ", ".join(f"{k} {v:.2f}" for k, v in s["systems_p95"].items())
         rows.append(f"{label:<9}{s['frame_p50']:>8.2f}/{s['frame_p95']:.2f}/{s['frame_p99']:<7.2f}"
                     f"{s['frame_max']:>8.1f}{s['stalls']:>8.0f}"
@@ -188,13 +188,13 @@ def main() -> int:
     limits = read_json(THRESHOLDS, {})
     load = os.getloadavg()[0]
     if load > (os.cpu_count() or 4) * 0.6:
-        print(f"ВНИМАНИЕ: машина занята (load {load:.1f}) — замер будет шумным")
+        print(f"WARNING: the machine is busy (load {load:.1f}) — the measurement will be noisy")
     out_dir = ARTIFACTS / "perf" / datetime.now().strftime("%Y%m%d-%H%M%S")
     runs = []
     for index in range(args.repeat):
         steps, problems = run_once(args, index, out_dir)
         if problems:
-            print("ПЕРФ-ПРОГОН НЕ УДАЛСЯ:\n  " + "\n  ".join(problems))
+            print("PERF RUN FAILED:\n  " + "\n  ".join(problems))
             return 3
         runs.append(steps)
     current = merge_runs(runs)
@@ -202,12 +202,12 @@ def main() -> int:
     baseline = read_json(baseline_file, {}).get("steps")
     verdict, notes = judge(current, baseline, limits)
 
-    print(f"perf {args.scenario} на {machine_id()} (повторов: {args.repeat}, окно {RESOLUTION}, vsync выкл.)")
+    print(f"perf {args.scenario} on {machine_id()} (repeats: {args.repeat}, window {RESOLUTION}, vsync off)")
     print(table(current, baseline))
     for note in notes:
         print(f"  • {note}")
     if any(s["gpu_p95"] is None for s in current.values()):
-        print("  • GPU-время недоступно (драйвер вернул 0) — смотрим только время кадра")
+        print("  • GPU time unavailable (the driver returned 0) — judging by frame time only")
     write_json(out_dir / "summary.json", {"verdict": verdict, "notes": notes, "steps": current,
                                           "baseline": rel(baseline_file), "machine": machine_id()})
     print(f"  JSON: {rel(out_dir / 'summary.json')}")
@@ -215,13 +215,13 @@ def main() -> int:
     if args.accept:
         regression = baseline is not None and verdict == "fail"
         if regression and not args.allow_regression:
-            print("Базовая линия НЕ обновлена: это регрессия. Принять хуже может только человек (--allow-regression).")
+            print("Baseline NOT updated: this is a regression. Only the human may accept worse (--allow-regression).")
             return 1
         write_json(baseline_file, {"machine": machine_id(), "scenario": args.scenario, "steps": current,
                                    "time": datetime.now().isoformat(timespec="seconds")})
-        print(f"Базовая линия сохранена: {rel(baseline_file)}")
+        print(f"Baseline saved: {rel(baseline_file)}")
         return 0
-    print(f"ИТОГ: {'OK' if verdict == 'ok' else 'ПЛОХО'}")
+    print(f"RESULT: {'OK' if verdict == 'ok' else 'BAD'}")
     return 0 if verdict == "ok" else 1
 
 

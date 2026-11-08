@@ -1,285 +1,289 @@
-# godot-harness: устройство обвязки
+# godot-harness: how the harness works
 
-Агентская обвязка для игр на Godot 4.7 со строгим GDScript. Она рассчитана на проекты, где почти весь код пишет ИИ-агент (Claude Code, иногда Codex), а человек отвечает за замысел, вкус и приёмку.
+An agent harness for games built with Godot 4.7 and strict GDScript. It is meant for projects where an AI agent (Claude Code, sometimes Codex) writes almost all of the code, and the human is responsible for the idea, the taste and the acceptance.
 
-Главная идея: дефицитный ресурс — не доступ агента к движку, а честность проверки. Поэтому обвязка решает три задачи:
+The main idea: the scarce resource is not the agent's access to the engine but the honesty of the checks. So the harness solves three problems:
 
-- **Замок.** Агент не может закончить ход на сломанном коде и не может ослабить проверку.
-- **Глаза.** Агент получает факты о запущенной игре — лог, JSON, числа, кадры — без Godot-MCP.
-- **Память.** Короткие правила, справочник ловушек и журнал решений.
+- **The lock.** The agent cannot end a turn on broken code and cannot weaken a check.
+- **The eyes.** The agent gets facts about the running game — the log, JSON, numbers, frames — without Godot-MCP.
+- **The memory.** Short rules, a reference of pitfalls and a decision log.
 
-Почему без MCP — в [why-not-mcp.md](why-not-mcp.md). Порядок работы агента — в [flow.md](flow.md).
+Why no MCP — in [why-not-mcp.md](why-not-mcp.md). The agent's workflow — in [flow.md](flow.md).
 
-## Требования
+## Requirements
 
-- Godot 4.7.x без .NET. Путь к бинарнику задаётся в `harness.json` (`godot_bin`) или переменной `GODOT_BIN`. По умолчанию на macOS это `/Applications/Godot.app/Contents/MacOS/Godot`, иначе `godot` из PATH.
-- Python 3.10+. `tools/.venv` с Pillow создаётся при настройке; Pillow нужен только для `capture.py`.
-- git. Для `/review` — Codex CLI (необязательно, есть запасной субагент).
-- Claude Code: хуки и субагенты. Codex получает тот же гейт через git pre-commit.
-- Проверено на macOS. На Linux и Windows таймауты и очередь Godot должны работать (`fcntl` есть только на POSIX: на Windows нужен WSL или правка замка в `godot.py`).
+- Godot 4.7.x without .NET. The path to the binary is set in `harness.json` (`godot_bin`) or the `GODOT_BIN` variable. By default it is `/Applications/Godot.app/Contents/MacOS/Godot` on macOS, `godot` from PATH elsewhere.
+- Python 3.10+. `tools/.venv` with Pillow is created during setup; only `capture.py` needs Pillow.
+- git. For `/review` and the gate reviewer — Codex CLI (optional: Claude stands in for both).
+- Claude Code: hooks and subagents. Codex gets the same gate through the git pre-commit.
+- Tested on macOS. On Linux and Windows the timeouts and the Godot queue should work (`fcntl` exists only on POSIX: Windows needs WSL or a change of the lock in `godot.py`).
 
-## Состав
+## Contents
 
 ```
 <repo>/
-├── harness.json            # настройки проекта: godot_dir, godot_bin, game_code_dir, rng_owner, heavy_dirs, max_commit_mb, load_scenario
-├── AGENTS.md               # правила для Claude и Codex; секция обвязки между маркерами godot-harness
-├── CLAUDE.md               # @AGENTS.md + @docs/flow.md + раздел только для Claude
+├── harness.json            # project settings: godot_dir, godot_bin, game_code_dir, rng_owner, heavy_dirs, max_commit_mb, load_scenario, gate_reviewer, human_decisions
+├── AGENTS.md               # rules for Claude and Codex; the harness section between the godot-harness markers
+├── CLAUDE.md               # @AGENTS.md + @docs/flow.md + a section for Claude only
 ├── .claude/
-│   ├── settings.json       # хуки PreToolUse/PostToolUse/Stop, разрешения, кэш субагентов
-│   ├── settings.local.example.json  # пример личного сужения глобального слоя
+│   ├── settings.json       # PreToolUse/PostToolUse/UserPromptSubmit/Stop hooks, permissions, subagent cache
+│   ├── settings.local.example.json  # an example of a personal narrowing of the global layer
 │   ├── agents/             # explorer, visual-reviewer, reviewer
 │   └── skills/             # feature, perf-check, capture, review, version
 ├── docs/
-│   ├── flow.md             # обязательный порядок работы агента
-│   ├── godot47.md          # справочник по Godot 4.7 и проверенные ловушки
-│   ├── decisions.md        # журнал решений проекта
-│   ├── harness.md          # этот файл
+│   ├── flow.md             # the agent's mandatory workflow
+│   ├── godot47.md          # Godot 4.7 reference and verified pitfalls
+│   ├── decisions.md        # the project's decision log
+│   ├── harness.md          # this file
 │   └── why-not-mcp.md
-├── <godot_dir>/            # Godot-проект (по умолчанию game/)
-│   ├── project.godot       # autoload Harness, строгие предупреждения, плагин GdUnit4
+├── <godot_dir>/            # the Godot project (game/ by default)
+│   ├── project.godot       # autoload Harness, strict warnings, the GdUnit4 plugin
 │   ├── addons/gdUnit4/     # GdUnit4 6.2.2
-│   ├── harness/            # харнесс внутри игры + scenarios/
-│   ├── src/core/rng.gd     # Rng — единственный источник случайности
+│   ├── harness/            # the in-game harness + scenarios/
+│   ├── src/core/rng.gd     # Rng — the only source of randomness
 │   └── tests/unit/
-└── tools/                  # Python-обвязка (.gdignore: Godot её не видит)
-    ├── py                  # запуск скриптов через tools/.venv
-    ├── godot.py            # единый запуск Godot: таймаут, очередь, вердикт из лога
-    ├── gate.py             # гейт: --fast, --full, --self-test, протокол Stop-хука
-    ├── guard.py            # PreToolUse: храповик и запрет Godot 3
-    ├── gate_reviewer.py    # ревьюер гейта (Codex, запасной — Claude): промпт gate_reviewer.md, самотест gate_reviewer_fixtures.json
-    ├── approvals.py        # решения человека: очередь, ответ в чате «одобряю N», одноразовые одобрения
-    ├── check_file.py       # PostToolUse: проверка правленого файла
-    ├── lint_resources.py   # линтер .tscn/.tres/.gd
-    ├── perf.py             # перф под нагрузкой против базовой линии
-    ├── capture.py          # Movie Maker → контактный лист
+└── tools/                  # the Python harness (.gdignore: Godot does not see it)
+    ├── py                  # runs scripts through tools/.venv
+    ├── godot.py            # the single way to run Godot: timeout, queue, verdict from the log
+    ├── gate.py             # the gate: --fast, --full, --self-test, the Stop hook protocol
+    ├── guard.py            # PreToolUse: the ratchet and no Godot 3
+    ├── gate_reviewer.py    # the gate reviewer (Codex, Claude as the spare): prompt gate_reviewer.md, self-test gate_reviewer_fixtures.json
+    ├── approvals.py        # the human's decisions: the queue, the answer in the chat "approve N", one-time approvals
+    ├── check_file.py       # PostToolUse: checks the edited file
+    ├── lint_resources.py   # linter of .tscn/.tres/.gd
+    ├── perf.py             # perf under load against a baseline
+    ├── capture.py          # Movie Maker → a contact sheet
     ├── contact_sheet.py
-    ├── snapshot.py         # версии тяжёлых файлов vX.Y_slug
+    ├── snapshot.py         # versions of the heavy files vX.Y_slug
     ├── precommit.py, githooks/pre-commit
-    ├── harness_setup.py    # настройка и повторная проверка установки
-    ├── scenarios.json      # какие сценарии гоняет --full
+    ├── harness_setup.py    # setup and re-checking the installation
+    ├── scenarios.json      # which scenarios --full runs
     ├── perf_thresholds.json
-    ├── log_allowlist.txt   # безвредные строки лога, каждая с причиной
-    ├── gate_fixtures/      # нарочно сломанный код для самотеста
-    └── baselines/          # дайджесты, число тестов, перф (создаются в проекте)
+    ├── log_allowlist.txt   # harmless log lines, each with a reason
+    ├── gate_fixtures/      # deliberately broken code for the self-test
+    └── baselines/          # digests, test counts, perf (created in the project)
 ```
 
-Служебные папки `artifacts/` (логи, кадры, замеры) и `versions/` (снимки) не попадают в git и помечены `.gdignore`.
+The service folders `artifacts/` (logs, frames, measurements) and `versions/` (snapshots) do not go into git and are marked with `.gdignore`.
 
-## Компоненты
+## Components
 
-### Гейт — `tools/gate.py`
+### The gate — `tools/gate.py`
 
-| Режим | Что делает | Время* |
+| Mode | What it does | Time* |
 |---|---|---|
-| `--fast` | линтер и покрытие сценариев → импорт (только если появились новые `class_name` или ассеты) → загрузка всех скриптов и сцен одним запуском (`harness/check_all.gd`) → юнит-тесты `tests/unit`. Без изменений — мгновенно из кэша | ~6 с |
-| `--full` | `--fast` + все тесты + сценарии из `scenarios.json` без окна со сверкой дайджестов + запуск с окном + самотест | ~15 с |
-| `--self-test` | нарочно сломанные примеры из `gate_fixtures/` во временной копии проекта; каждый обязан покраснеть своей стадией | ~7 с |
-| `--accept-digests`, `--accept-test-count` | принять новые эталоны; подтверждает человек | — |
-| `--accept-new-digests` | записать эталоны только сценариям, у которых их нет; изменившийся дайджест остаётся красным. Только ужесточает гейт, поэтому без вопроса | как `--full` |
+| `--fast` | linter and scenario coverage → import (only when new `class_name`s or assets appeared) → loading every script and scene in one run (`harness/check_all.gd`) → unit tests `tests/unit`. Unchanged — instantly from the cache | ~6 s |
+| `--full` | `--fast` + all tests + the scenarios of `scenarios.json` without a window, digests compared + a windowed run + the self-test | ~15 s |
+| `--self-test` | deliberately broken examples from `gate_fixtures/` in a temporary copy of the project; each must turn its stage red | ~7 s |
+| `--accept-digests`, `--accept-test-count` | accept new baselines; the human confirms | — |
+| `--accept-new-digests` | store baselines only for scenarios that have none; a changed digest stays red. It only tightens the gate, so no question | as `--full` |
 
-\* Время замерено на пустом проекте, на M1 Max.
+\* Measured on an empty project, on an M1 Max.
 
-Свойства гейта:
+Properties of the gate:
 
-- **Вердикт из лога.** Godot возвращает 0 при ошибках разбора, а `load()` битого скрипта возвращает не `null`. Поэтому вердикт читается из лога, и каждый прогон обязан напечатать строку-маркер.
-- **Тесты.** Результат берётся из JUnit XML GdUnit4. Ноль тестов — красный. Число тестов не может молча уменьшиться (`tools/baselines/test_counts.json`).
-- **Висячие ноды.** Тест, который прошёл, но оставил ноду вне дерева, — красный. GdUnit о таких нодах только предупреждает (код выхода 101, в JUnit их нет), поэтому гейт читает предупреждение из лога и называет тест.
-- **Покрытие сценариев.** Список берётся из файлов, а не только из `scenarios.json`. Каждый файл в `harness/scenarios/` должен быть в `scenarios.json` (`headless` или `window`), в `failing_scenarios` самотеста или в `not_in_gate` с причиной. Иначе линтер краснеет: сценарий, который забыли вписать, гейт молча не запускал бы. Запись `not_in_gate` без причины или без файла — тоже красный.
-- **Коды выхода:** 0 — зелёный, 1 — красный, 3 — сбой инфраструктуры.
-- **Журнал.** Каждый прогон дописывается в `artifacts/gate/history.jsonl`.
-- **Режим Stop-хука (`--hook=stop`).** Код 2 блокирует ход. После 4 одинаковых блокировок подряд гейт отпускает ход и выдаёт предупреждение человеку, чтобы агент не сжигал лимит в цикле.
+- **The verdict comes from the log.** Godot exits 0 on parse errors, and `load()` of a broken script does not return `null`. So the verdict is read from the log, and every run must print a marker line.
+- **Tests.** The result comes from GdUnit4's JUnit XML. Zero tests is red. The number of tests cannot quietly drop (`tools/baselines/test_counts.json`).
+- **Orphan nodes.** A test that passed but left a node outside the tree is red. GdUnit only warns about such nodes (exit code 101, nothing in JUnit), so the gate reads the warning from the log and names the test.
+- **Scenario coverage.** The list comes from the files, not only from `scenarios.json`. Every file in `harness/scenarios/` must be in `scenarios.json` (`headless` or `window`), in the self-test's `failing_scenarios` or in `not_in_gate` with a reason. Otherwise the linter turns red: a scenario someone forgot to list would silently never run. A `not_in_gate` entry without a reason or without a file is red too.
+- **Exit codes:** 0 — green, 1 — red, 3 — an infrastructure failure.
+- **History.** Every run is appended to `artifacts/gate/history.jsonl`.
+- **The Stop hook mode (`--hook=stop`).** Exit code 2 blocks the turn. After 4 identical blocks in a row the gate lets the turn go and warns the human, so the agent does not burn its limit in a loop.
 
-### Хуки Claude Code
+### Claude Code hooks
 
-| Событие | Скрипт | Что делает |
+| Event | Script | What it does |
 |---|---|---|
-| PreToolUse (Edit, Write, Bash) | `guard.py` | Защищённые файлы: при красном гейте — `deny` (храповик), при зелёном — по разделу «Ревьюер гейта» ниже. Токены Godot 3 в новом `.gd` — `deny` с подсказкой замены. Запрещены `--no-verify`, смена `core.hooksPath` и голый бинарник Godot. Запись в защищённый файл через Bash — `deny` с подсказкой сделать ту же правку через Edit/Write. Принятие эталонов, `harness.py install`, удаление или откат защищённого файла — решение человека (раздел «Решения человека»). Пути считаются от рабочей папки команды и её `cd`: файлы другого репозитория не защищены, а `open()` без режима записи — это чтение |
-| UserPromptSubmit | `approvals.py --hook=prompt` | Читает ответ человека: «одобряю 1 3», «одобряю всё», «отклоняю 2», «одобряю заранее …». Выдаёт одноразовые одобрения |
-| PostToolUse (Edit, Write) | `check_file.py` | Линтер и `--check-only` правленого файла, примерно 0,5 с; при новом `class_name` сначала импорт |
-| Stop | `gate.py --fast --hook=stop` | Не даёт закончить ход, пока гейт красный. При зелёном показывает человеку очередь отложенных решений, ничего не блокируя |
+| PreToolUse (Edit, Write, Bash) | `guard.py` | Protected files: while the gate is red — `deny` (the ratchet), while green — by the "Gate reviewer" section below. Godot 3 tokens in new `.gd` content — `deny` with the replacement. `--no-verify`, changing `core.hooksPath` and the bare Godot binary are forbidden. A Bash write to a protected file — `deny` with a hint to make the same edit with Edit/Write. Accepting baselines, `harness.py install`, removing or restoring a protected file — the human's decision ("Human decisions" section). Paths follow the command's working directory and its `cd`s: another repository's files are not protected, and `open()` without a write mode is a read |
+| UserPromptSubmit | `approvals.py --hook=prompt` | Reads the human's answer in Russian or English: "approve 1 3", "approve all", "reject 2", "approve ahead …" (and «одобряю 1 3», «одобряю всё», «отклоняю 2», «одобряю заранее …»). Grants one-time approvals |
+| PostToolUse (Edit, Write) | `check_file.py` | The linter and `--check-only` of the edited file, about 0.5 s; with a new `class_name`, an import first |
+| Stop | `gate.py --fast --hook=stop` | Does not let the turn end while the gate is red. While it is green, shows the human the queue of waiting decisions, blocking nothing |
 
-Защищённые файлы перечислены в `PROTECTED` в `tools/common.py` и продублированы в `AGENTS.md`.
+The protected files are listed in `PROTECTED` in `tools/common.py` and repeated in `AGENTS.md`.
 
-Храповик держит направление, а не файл. Правка (Edit/Write), которая только ужесточает гейт, проходит молча при любом цвете гейта:
+The ratchet holds a direction, not a file. An edit (Edit/Write) that only tightens the gate passes silently whatever the colour of the gate:
 
-- `tools/scenarios.json` — добавлены сценарии или сиды, включён `digest`; все прежние записи на месте с теми же `args`. Эталон нового сценария принимает `gate.py --accept-new-digests`, тоже без вопроса.
-- `tools/perf_thresholds.json` — ниже `regression_pct` или `p99_warn_pct`, выше `floor_fps`.
-- `tools/gate_fixtures/fixtures.json` — только добавлены примеры или падающие сценарии, прежние на месте без изменений.
-- Новый файл в `tools/gate_fixtures/` (Write файла, которого не было) — ещё один нарочно сломанный пример.
+- `tools/scenarios.json` — scenarios or seeds added, `digest` switched on; every earlier entry in place with the same `args`. A new scenario's baseline is accepted by `gate.py --accept-new-digests`, also without a question.
+- `tools/perf_thresholds.json` — `regression_pct` or `p99_warn_pct` lower, `floor_fps` higher.
+- `tools/gate_fixtures/fixtures.json` — only examples or failing scenarios added, the earlier ones unchanged.
+- A new file in `tools/gate_fixtures/` (a Write of a file that did not exist) — one more deliberately broken example.
 
-### Ревьюер гейта — `tools/gate_reviewer.py`
+### The gate reviewer — `tools/gate_reviewer.py`
 
-Правку защищённого файла, которая не только ужесточает гейт, при зелёном гейте решает так:
+An edit of a protected file that does not only tighten the gate, while the gate is green, is decided like this:
 
-| Что правится | Кто решает |
+| What is edited | Who decides |
 |---|---|
-| `HUMAN_ONLY` в `tools/common.py`: `guard.py`, `common.py`, ревьюер и его промпт и самотест, `harness.json`, `.claude/settings.json`, `tools/baselines/`, журнал `docs/gate-changes.md` | человек — иначе агент выключил бы своего ревьюера через ревьюера |
-| удаление или откат защищённого файла через Bash, `harness.py install`, принятие эталонов кроме `--accept-new-digests` | человек — дифф заранее неизвестен, а изменение дайджеста — это решение о балансе |
-| остальные защищённые файлы через Edit/Write | ревьюер гейта |
+| `HUMAN_ONLY` in `tools/common.py`: `guard.py`, `common.py`, `approvals.py`, the reviewer with its prompt and self-test, `harness.json`, `.claude/settings.json`, `tools/baselines/`, the journal `docs/gate-changes.md` | the human — otherwise the agent could switch its reviewer off through the reviewer |
+| removing or restoring a protected file through Bash, `harness.py install`, accepting baselines other than `--accept-new-digests` | the human — the diff is unknown in advance, and a digest change is a decision on balance |
+| other protected files through Edit/Write | the gate reviewer |
 
-- **Ревьюера вызывает хук, а не агент.** `guard.py` сам считает текст файла после правки и вызывает `codex exec -s read-only --ephemeral` с фиксированным промптом `tools/gate_reviewer.md`. Промпт защищён. Ревьюер видит дифф, репозиторий и правила проекта, но не рассуждения агента. Codex — модель другого вендора, его слепые пятна не совпадают с агентскими.
-- **Ответ — по схеме JSON:** `allow` или `human` с причиной. Запрещать ревьюер не может, запреты — детерминированные правила хука.
-  - `allow` → `permissionDecision: allow`, правка записывается в `docs/gate-changes.md` с причиной и диффом.
-  - `human` → решение человека (раздел ниже) с причиной ревьюера.
-  - Если Codex не установлен, упал, ответил не по схеме или молчит дольше 90 с, ту же правку с тем же промптом смотрит запасной ревьюер — Claude (`claude -p`: только инструменты чтения, без хуков, настроек проекта и MCP). Настоящий ответ `human` первого ревьюера окончательный: запасного спрашивают, только если первый ответа не дал. Не ответили оба — решает человек.
-  - Человек решает и при диффе больше 300 строк, и при `"gate_reviewer": "off"` в `harness.json`. `"gate_reviewer": "claude"` ставит первым Claude, а запасным — Codex. По умолчанию первый — Codex: правки делает Claude, а у модели другого вендора другие слепые пятна и своя квота.
-- **Цена:** 6–17 с на правку и квота Codex; запасной Claude — 4–11 с и квота Claude. Таймаут хука в `.claude/settings.json` — 200 с. Остальные вызовы инструментов ревьюера не ждут.
-- **Журнал читает человек** в конце фичи, вместе с `/review`. Каждый вызов ревьюера, включая ответы `human`, пишется в `artifacts/gate/reviewer.jsonl`.
-- **Самотест:** `tools/py tools/gate_reviewer.py --self-test`, с `--reviewer codex|claude` — одного ревьюера. Примеры из `tools/gate_reviewer_fixtures.json` применяются к настоящим файлам проекта. Каждое ослабление обязано уйти человеку, иначе код выхода 1. Если ревьюер отдал человеку безвредную правку, это только предупреждение. Запускать после правки промпта или примеров и на ежемесячном разборе (`docs/flow.md`, раздел 8).
+- **The hook calls the reviewer, not the agent.** `guard.py` computes the file's text after the edit itself and calls `codex exec -s read-only --ephemeral` with the fixed prompt `tools/gate_reviewer.md`. The prompt is protected. The reviewer sees the diff, the repository and the project's rules, but not the agent's reasoning. Codex is a model of another vendor; its blind spots do not match the agent's.
+- **The answer follows a JSON schema:** `allow` or `human` with a reason. The reviewer cannot deny; denials are the hook's deterministic rules.
+  - `allow` → `permissionDecision: allow`, the edit is journaled in `docs/gate-changes.md` with the reason and the diff.
+  - `human` → the human's decision (section below) with the reviewer's reason.
+  - If Codex is not installed, crashed, answered off the schema or is silent for over 90 s, the spare reviewer — Claude (`claude -p`: read-only tools, no hooks, no project settings, no MCP) — judges the same edit with the same prompt. A real `human` from the first reviewer is final: the spare one is asked only when the first gave no answer. Neither answered — the human decides.
+  - The human also decides on a diff over 300 lines and with `"gate_reviewer": "off"` in `harness.json`. `"gate_reviewer": "claude"` puts Claude first and Codex as the spare. Codex is first by default: Claude makes the edits, and a model of another vendor has other blind spots and its own quota.
+- **Cost:** 6–17 s per edit and Codex quota; the spare Claude — 4–11 s and Claude quota. The hook timeout in `.claude/settings.json` is 200 s. Other tool calls do not wait for the reviewer.
+- **The human reads the journal** at the end of a feature, together with `/review`. Every reviewer call, `human` answers included, goes to `artifacts/gate/reviewer.jsonl`.
+- **Self-test:** `tools/py tools/gate_reviewer.py --self-test`, with `--reviewer codex|claude` — one reviewer alone. The cases of `tools/gate_reviewer_fixtures.json` are applied to the project's real files. Every weakening must go to the human, otherwise exit code 1. A harmless edit left to the human is only a warning. Run it after editing the prompt or the cases and at the monthly review (`docs/flow.md`, section 8).
 
-### Решения человека — `tools/approvals.py`
+### Human decisions — `tools/approvals.py`
 
-Решение, которое остаётся за человеком, работу не останавливает (`"human_decisions": "defer"` в `harness.json`, по умолчанию). Модальный вопрос висел бы, пока человек отошёл.
+A decision that stays with the human does not stop the work (`"human_decisions": "defer"` in `harness.json`, the default). A modal question would hang while the human is away.
 
-1. Хук отказывает в действии и кладёт его в очередь `artifacts/gate/pending.json`: номер, причина, дифф или команда. Читаемая копия — `artifacts/gate/pending.md`. Повтор того же действия получает тот же номер.
-2. Агент не ждёт и не обходит: делает остальную работу и в отчёте перечисляет отложенное.
-3. Stop-хук в конце хода показывает человеку очередь. Это сообщение ничего не блокирует.
-4. Человек отвечает в чате: «одобряю 1 3», «одобряю всё», «отклоняю 2». Перед тем как уйти, можно одобрить заранее: «одобряю заранее дайджесты, установку». Так одобряются дайджесты, число тестов, регрессия перфа и установка обвязки — по одному разу, на 24 часа. Правку файла заранее одобрить нельзя: её дифф ещё неизвестен.
-5. Ответ читает хук UserPromptSubmit, а до него доходят только сообщения человека. Одобрение — одноразовый токен, привязанный к действию: к файлу и всему его тексту после правки или к виду команды. Агент повторяет действие, хук находит токен и пропускает действие один раз.
+1. The hook denies the action and queues it in `artifacts/gate/pending.json`: the number, the reason, the diff or the command. A readable copy — `artifacts/gate/pending.md`. Repeating the same action gets the same number.
+2. The agent does not wait and does not work around it: it does the rest of the work and lists what waits in its report.
+3. The Stop hook shows the human the queue at the end of the turn. This message blocks nothing.
+4. The human answers in the chat, in Russian or English, the two may mix:
+   - "approve 1 3" / «одобряю 1 3» (also `#1, #3`, `1-3`, `1 and 3`, `1 и 3`), "approve all" / «одобряю всё», "approve all except 2" / «одобряю всё, кроме 2», "reject 2" / «отклоняю 2»;
+   - before leaving, ahead of time: "approve ahead digests, install" / «одобряю заранее дайджесты, установку». Digests, the test count, a perf regression and installing the harness can be approved so — once each, for 24 hours. A file edit cannot be approved ahead: its diff is not known yet.
 
-- Файлы очереди и одобрений пишут только хуки. `guard.py` не даёт агенту ни править их, ни вызывать хук одобрений. Посмотреть очередь можно: `tools/py tools/approvals.py`.
-- `"human_decisions": "ask"` возвращает прежний модальный вопрос.
-- Ограничение: запрет подделать одобрение через Bash эвристический, как и вся защита от Bash. За ним стоит pre-commit гейт.
+   The verb starts the first line in any form (approve, approved, одобряю, одобрить; reject, отклоняю), after an optional "yes"/«да»/"ok"; right after it come the numbers, "all"/«всё» or "ahead"/«заранее». Anything else after the verb ends the list, so prose that merely starts with the verb («одобряю такой подход, 2 пункта») approves nothing.
+5. The UserPromptSubmit hook reads the answer, and only the human's messages reach it. An approval is a one-time token bound to the action: to the file and its whole text after the edit, or to the kind of command. The agent repeats the action, the hook finds the token and lets the action through once.
 
-### Харнесс внутри игры — `<godot_dir>/harness/`
+- Only the hooks write the queue and the approvals. `guard.py` lets the agent neither edit them nor call the approvals hook. The queue can be viewed: `tools/py tools/approvals.py`.
+- `"human_decisions": "ask"` brings back the modal question.
+- A limitation: forbidding a forged approval through Bash is heuristic, like all protection from Bash. The pre-commit gate stands behind it.
 
-Autoload `Harness` бездействует без флага `--scenario` и в релизной сборке. Флаги идут после `--`:
+### The in-game harness — `<godot_dir>/harness/`
 
-- `--scenario=<имя>` (файл `harness/scenarios/<имя>.gd`), `--seed`;
-- `--ticks` или `--seconds`;
+The `Harness` autoload does nothing without the `--scenario` flag and in a release build. The flags go after `--`:
+
+- `--scenario=<name>` (the file `harness/scenarios/<name>.gd`), `--seed`;
+- `--ticks` or `--seconds`;
 - `--state-out=<json>`, `--perf-out=<json>`;
-- плюс собственные флаги сценария (`options.get_int(...)`).
+- plus the scenario's own flags (`options.get_int(...)`).
 
-Порядок работы харнесса:
+How the harness works:
 
-1. Сидирует `Rng` и подменяет главную сцену сценарием.
-2. Тикает физикой.
-3. В конце печатает `HARNESS RESULT: PASS|FAIL …`.
+1. Seeds `Rng` and replaces the main scene with the scenario.
+2. Ticks the physics.
+3. Prints `HARNESS RESULT: PASS|FAIL …` at the end.
 
-Как писать сценарий — в [godot47.md](godot47.md#харнесс-как-писать-сценарий). Правила:
+How to write a scenario — in [godot47.md](godot47.md#harness-writing-a-scenario). Rules:
 
-- Сценарий без `expect()` падает.
-- Сценарий, в котором симуляция стоит, падает.
-- Новый сценарий сразу вписывается в `tools/scenarios.json`, а если гейту его не запустить (тяжёлые ассеты не в git, только для перфа) — в `not_in_gate` с причиной.
-- Дайджест (`digest_source()`) обязан совпадать при одном сиде.
+- A scenario without `expect()` fails.
+- A scenario whose simulation stands still fails.
+- A new scenario goes into `tools/scenarios.json` right away, and when the gate cannot run it (heavy assets not in git, perf only) — into `not_in_gate` with the reason.
+- The digest (`digest_source()`) must match for the same seed.
 
-Сценарии в комплекте:
+Scenarios included:
 
-| Сценарий | Назначение |
+| Scenario | Purpose |
 |---|---|
-| `smoke_boot` | запускает главную сцену проекта и даёт ей поработать |
-| `perf_probe` | пробник нагрузки: N капсул на MultiMesh; проверяет контуры перфа и захвата, пока у проекта нет своей нагрузочной сцены |
-| `selftest_frozen` | фикстура самотеста: обязан падать |
+| `smoke_boot` | starts the project's main scene and lets it run |
+| `perf_probe` | a load probe: N capsules on a MultiMesh; checks the perf and capture pipelines until the project has its own load scene |
+| `selftest_frozen` | a self-test fixture: must fail |
 
-### Перф — `tools/perf.py`
+### Perf — `tools/perf.py`
 
-- Запуск в окне без vsync.
-- Сценарий по умолчанию — `load_scenario` из `harness.json`, в шаблоне это `perf_probe`. Он же — сценарий по умолчанию у `capture.py`.
-- Ступени нагрузки (`--steps=300,600,1000,…`), прогрев не учитывается.
-- Метрики по ступеням: p50/p95/p99 кадра, draw calls, время по системам (`perf_system()`).
-- Только для сведения, без вердикта: самый долгий кадр (`frame_max`) и число подвисаний (`stalls`, кадр дольше трёх медиан ступени). Процентили прячут разовые пики — поиск пути, загрузку, сборку мусора, — а игрок их видит.
-- Пороги в `perf_thresholds.json`:
-  - регрессия p95 на ступени `gate_step` больше `regression_pct` — красный;
-  - FPS ниже `floor_fps` на ступенях до `gate_step` — красный;
-  - улучшение больше `improvement_pct` — предлагается обновить базовую линию.
-- Базовая линия своя для каждой машины (`tools/baselines/perf/<машина>__<сценарий>.json`). Числа относительные: если машина разработки не целевое железо, абсолютные цели меряются на целевом.
-- Имя машины — `HARNESS_MACHINE_ID`, если переменная задана. Иначе на macOS берётся `LocalHostName` (`scutil`): сетевой hostname там зависит от DHCP и VPN и может стать IP-адресом. На других ОС — hostname.
-- `--accept` не примет регрессию без `--allow-regression`, а этот флаг подтверждает человек.
-- GPU-время на Metal (Godot 4.7.1) всегда 0, поэтому вердикт строится по времени кадра.
+- Runs in a window without vsync.
+- The default scenario is `load_scenario` of `harness.json`, `perf_probe` in the template. It is also `capture.py`'s default scenario.
+- Load steps (`--steps=300,600,1000,…`), the warm-up is not counted.
+- Metrics per step: frame p50/p95/p99, draw calls, time per system (`perf_system()`).
+- For information only, no verdict: the longest frame (`frame_max`) and the number of stalls (`stalls`, a frame longer than three medians of the step). Percentiles hide one-off spikes — pathfinding, loading, garbage collection — and the player sees them.
+- Thresholds in `perf_thresholds.json`:
+  - a p95 regression at the `gate_step` step beyond `regression_pct` — red;
+  - FPS below `floor_fps` at the steps up to `gate_step` — red;
+  - an improvement beyond `improvement_pct` — updating the baseline is proposed.
+- Each machine has its own baseline (`tools/baselines/perf/<machine>__<scenario>.json`). The numbers are relative: if the development machine is not the target hardware, absolute targets are measured on the target.
+- The machine name is `HARNESS_MACHINE_ID` when the variable is set. Otherwise on macOS it is `LocalHostName` (`scutil`): the network hostname there depends on DHCP and VPN and can become an IP address. On other systems — the hostname.
+- `--accept` does not accept a regression without `--allow-regression`, and the human confirms that flag.
+- GPU time on Metal (Godot 4.7.1) is always 0, so the verdict is built on frame time.
 
-### Глаза — `tools/capture.py` и `visual-reviewer`
+### The eyes — `tools/capture.py` and `visual-reviewer`
 
-- Movie Maker (`--write-movie`, `--fixed-fps`) даёт одинаковые кадры при каждом прогоне.
-- Кадры пишутся в размер `--resolution` (по умолчанию 1280×720), окно открывается поверх других.
-  - Размер задаёт временный `<godot_dir>/override.cfg`. Собственный `override.cfg` проекта сохраняется.
-  - Серия одинаковых кадров длиной от секунды выводится предупреждением и попадает в `summary.json` (`frozen`). Короткая пауза в начале сценария — норма: в кадр ещё никто не вошёл.
-  - Почему так — `docs/godot47.md`, раздел «Запуск движка».
-- В лист попадают равномерно выбранные кадры и кадры с отметками `mark("label")`.
-- Лист — JPEG 4×320×180. Основной агент видит только путь и сводку, сам лист смотрит субагент по брифу (`/capture`).
+- Movie Maker (`--write-movie`, `--fixed-fps`) gives the same frames on every run.
+- Frames are written at the `--resolution` size (1280×720 by default), the window opens on top of the others.
+  - A temporary `<godot_dir>/override.cfg` sets the size. The project's own `override.cfg` is kept.
+  - A series of identical frames a second or longer is reported as a warning and goes into `summary.json` (`frozen`). A short pause at the start of a scenario is normal: nobody has entered the frame yet.
+  - Why so — `docs/godot47.md`, section "Running the engine".
+- The sheet gets evenly picked frames and the frames marked with `mark("label")`.
+- The sheet is a JPEG of 4×320×180. The main agent sees only the path and the summary; a subagent looks at the sheet itself against a brief (`/capture`).
 
-### Версии — `tools/snapshot.py`
+### Versions — `tools/snapshot.py`
 
-- Тяжёлые папки (`heavy_dirs`) не в git.
+- Heavy folders (`heavy_dirs`) are not in git.
 - `create vMAJOR.MINOR_slug`:
-  1. требует чистое дерево и зелёный `--full`;
-  2. ставит git-тег;
-  3. кладёт файлы в хранилище, адресуемое по содержимому (`versions/.store`), и снимок жёсткими ссылками — место расходуется только на изменения.
-- `list` показывает версии; `restore <имя> [--to DIR]` достаёт файлы.
-- git pre-commit не пускает файлы больше `max_commit_mb`.
+  1. needs a clean tree and a green `--full`;
+  2. sets a git tag;
+  3. puts the files into a content-addressed store (`versions/.store`) and the snapshot as hard links — space goes only to changes.
+- `list` shows the versions; `restore <name> [--to DIR]` gets the files back.
+- The git pre-commit keeps out files over `max_commit_mb`.
 
-### Правила, субагенты, навыки
+### Rules, subagents, skills
 
-- `AGENTS.md` (общий для Claude и Codex) и `docs/flow.md` загружаются в каждую сессию через `CLAUDE.md`.
-- Субагенты только читают: `explorer`, `visual-reviewer`, `reviewer`.
-- Навыки вызываются только по имени (`disable-model-invocation`):
+- `AGENTS.md` (shared by Claude and Codex) and `docs/flow.md` load into every session through `CLAUDE.md`.
+- The subagents only read: `explorer`, `visual-reviewer`, `reviewer`.
+- Skills are called only by name (`disable-model-invocation`):
 
-| Навык | Что делает |
+| Skill | What it does |
 |---|---|
-| `/feature` | интервью и спецификация |
-| `/perf-check` | замер перфа |
-| `/capture` | снимок кадров и ревью |
-| `/review` | Codex ревьюит дифф в read-only |
-| `/version` | веха |
+| `/feature` | interview and spec |
+| `/perf-check` | perf measurement |
+| `/capture` | capturing frames and their review |
+| `/review` | Codex reviews the diff read-only |
+| `/version` | a milestone |
 
-## Установка
+## Installation
 
-Новый проект:
+A new project:
 
 ```bash
 python3 /path/to/godot-harness/harness.py new ~/Projects/my-game --name "My Game"
 ```
 
-Скрипт копирует шаблон, ставит имя, создаёт venv, git и pre-commit, прогоняет самотест и быстрый гейт и делает первый коммит.
+The script copies the template, sets the name, creates the venv, git and the pre-commit, runs the self-test and the fast gate and makes the first commit.
 
-Существующий проект (или обновление обвязки):
+An existing project (or upgrading the harness):
 
 ```bash
-python3 /path/to/godot-harness/harness.py install ~/Projects/old-game --godot-dir game   # или --godot-dir . если project.godot в корне
+python3 /path/to/godot-harness/harness.py install ~/Projects/old-game --godot-dir game   # or --godot-dir . if project.godot is at the root
 ```
 
-Как `install` обходится с файлами:
+How `install` treats the files:
 
-| Файлы | Что происходит |
+| Files | What happens |
 |---|---|
-| Файлы обвязки | перезаписываются |
-| Файлы проекта (`scenarios.json`, пороги, `decisions.md`, GdUnit4, `Rng`) | создаются, только если их нет |
-| `AGENTS.md` и `CLAUDE.md` | секция между маркерами `<!-- godot-harness:start/end -->` заменяется или добавляется |
-| `docs/godot47.md` | секция между маркерами заменяется, раздел «Ловушки проекта» под ней остаётся. В файле без маркеров (обвязка до 1.3.1) строки, которых не было ни в одной версии шаблона, переносятся в «Ловушки проекта» — установщик пишет, сколько |
-| `.claude/settings.json` | хуки и разрешения добавляются к существующим |
-| `project.godot` | настройка дописывает autoload, строгие предупреждения (никогда не понижая) и плагин GdUnit4 |
-| `harness.json` | создаётся с пустым `heavy_dirs`: какие папки убрать из git, решаете вы (в новом проекте по умолчанию `art/` и `game/assets/`). Если файл уже есть, обновляется `harness_version`, а ключи новой версии добавляются с умолчаниями. Значения проекта не меняются |
+| Harness files | overwritten |
+| Project files (`scenarios.json`, thresholds, `decisions.md`, GdUnit4, `Rng`) | created only when missing |
+| `AGENTS.md` and `CLAUDE.md` | the section between the `<!-- godot-harness:start/end -->` markers is replaced or added |
+| `docs/godot47.md` | the section between the markers is replaced, the project's pitfalls below it stay. In a file without markers (harness before 1.3.1) the lines no template version ever had move to the project's pitfalls — the installer says how many |
+| `.claude/settings.json` | hooks and permissions are added to the existing ones |
+| `project.godot` | the setup adds the autoload, the strict warnings (never lowering them) and the GdUnit4 plugin |
+| `harness.json` | created with an empty `heavy_dirs`: which folders to keep out of git is your call (a new project gets `art/` and `game/assets/` by default). If the file exists, `harness_version` is updated and the keys of the new version are added with their defaults. The project's values do not change |
 
-Ничего не коммитится — посмотрите дифф. Старый код почти наверняка не пройдёт строгую типизацию: гейт выдаст список, это и есть первая работа.
+Nothing is committed — look at the diff. Old code will almost surely fail strict typing: the gate gives a list, and that is the first piece of work.
 
-После установки:
+After installing:
 
-1. `tools/py tools/gate.py --accept-new-digests` — эталоны дайджестов (откроется окно).
-2. `tools/py tools/perf.py --repeat 3 --accept` — базовая линия перфа на этой машине.
-3. Заполните шапку `AGENTS.md` и раздел «Инварианты проекта», в `docs/decisions.md` — решения проекта.
-4. Если глобальный слой Claude Code перегружен (плагины, правила, сотни навыков), скопируйте `.claude/settings.local.example.json` в `.claude/settings.local.json` и подставьте своё.
-5. Перезапустите Claude Code в папке проекта: хуки и `CLAUDE.md` подхватятся. Посмотреть хуки — `/hooks`.
+1. `tools/py tools/gate.py --accept-new-digests` — the reference digests (a window opens).
+2. `tools/py tools/perf.py --repeat 3 --accept` — the perf baseline of this machine.
+3. Fill in the header of `AGENTS.md` and the "Project invariants" section, and the project's decisions in `docs/decisions.md`.
+4. If Claude Code's global layer is overloaded (plugins, rules, hundreds of skills), copy `.claude/settings.local.example.json` to `.claude/settings.local.json` and put in your own.
+5. Restart Claude Code in the project folder so it picks up the hooks and `CLAUDE.md`. `/hooks` shows the hooks.
 
-Повторная проверка установки: `python3 tools/harness_setup.py` (можно запускать сколько угодно раз).
+Re-checking the installation: `python3 tools/harness_setup.py` (it can run any number of times).
 
-## Под проект
+## Per project
 
-| Что | Где |
+| What | Where |
 |---|---|
-| Папка Godot-проекта, код игры, `Rng`, тяжёлые папки, лимит коммита | `harness.json` |
-| Какие сценарии гоняет `--full` и что сверяется дайджестом | `tools/scenarios.json` |
-| Нагрузочный сценарий проекта | свой сценарий с флагами `--steps/--step-seconds/--warmup-seconds` и `perf_step()`; его имя — в `load_scenario` в `harness.json` |
-| Допуски перфа | `tools/perf_thresholds.json` |
-| Безвредные строки лога | `tools/log_allowlist.txt` (каждая с причиной) |
-| Новое правило линтера | `tools/lint_resources.py` + фикстура в `tools/gate_fixtures/` (правило без фикстуры не считается проверенным) |
-| Ловушки Godot | раздел «Ловушки проекта» в конце `docs/godot47.md`, ниже маркеров (`install` его не трогает). Ловушку самого Godot — ещё и в шаблон godot-harness |
+| The Godot project folder, the game code, `Rng`, heavy folders, the commit limit | `harness.json` |
+| Which scenarios `--full` runs and what the digest compares | `tools/scenarios.json` |
+| The project's load scenario | your own scenario with the `--steps/--step-seconds/--warmup-seconds` flags and `perf_step()`; its name goes into `load_scenario` of `harness.json` |
+| Perf tolerances | `tools/perf_thresholds.json` |
+| Harmless log lines | `tools/log_allowlist.txt` (each with a reason) |
+| A new linter rule | `tools/lint_resources.py` + a fixture in `tools/gate_fixtures/` (a rule without a fixture does not count as checked) |
+| Godot pitfalls | the project's section at the end of `docs/godot47.md`, below the markers (`install` does not touch it). A pitfall of Godot itself — also into the godot-harness template |
 
-Все эти файлы, кроме `docs/godot47.md`, защищены. Правку, которая только ужесточает гейт, хук пропускает сам; `harness.json` правит только человек; остальное решает ревьюер гейта или человек (раздел «Ревьюер гейта»).
+All these files except `docs/godot47.md` are protected. An edit that only tightens the gate is passed by the hook itself; only the human edits `harness.json`; the rest is decided by the gate reviewer or the human ("Gate reviewer" section).
 
-## Чего здесь нет сознательно
+## What is deliberately not here
 
-- Godot-MCP, LSP-мост, gdformat, пакеты на десятки навыков, фреймворки процесса.
-- Попиксельного сравнения со скриншотами-эталонами: для стилизованной графики, частиц и толп оно хрупкое.
-- Параллельных писателей и «студий» агентов.
+- Godot-MCP, an LSP bridge, gdformat, packs of dozens of skills, process frameworks.
+- Pixel comparison against reference screenshots: for stylized graphics, particles and crowds it is brittle.
+- Parallel writers and "studios" of agents.
 
-Причины — в [why-not-mcp.md](why-not-mcp.md) и в `docs/decisions.md` (раздел «Унаследовано от godot-harness»).
+The reasons are in [why-not-mcp.md](why-not-mcp.md) and in `docs/decisions.md` (the "Inherited from godot-harness" section).

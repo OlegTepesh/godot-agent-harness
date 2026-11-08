@@ -95,15 +95,15 @@ def merge_marked(dest: Path, template_text: str, header_lines: tuple[str, ...] =
     """Create the file from the template, or replace/append the harness section in it."""
     if not dest.exists():
         dest.write_text(template_text, encoding="utf-8")
-        return "создан"
+        return "created"
     text = dest.read_text(encoding="utf-8")
     section = marked_section(template_text)
     if START in text and END in text:
         text = text[: text.index(START)] + section + text[text.index(END) + len(END):]
-        result = "секция обвязки обновлена"
+        result = "harness section updated"
     else:
         text = text.rstrip("\n") + "\n\n" + section + "\n"
-        result = "секция обвязки добавлена"
+        result = "harness section added"
     missing = [line for line in header_lines if line not in text.splitlines()]
     if missing:
         text = "\n".join(missing) + "\n" + text
@@ -144,8 +144,8 @@ def merge_reference(dest: Path, template_text: str) -> str:
     if moved:
         merged += "\n" + "\n".join(moved) + "\n"
     dest.write_text(merged, encoding="utf-8")
-    return "разметка добавлена" + (
-        f"; в «Ловушки проекта» перенесено строк: {len(moved)} — проверьте их" if moved else "")
+    return "markers added" + (
+        f"; {len(moved)} lines moved to the project's pitfalls — check them" if moved else "")
 
 
 def merge_settings(dest: Path) -> str:
@@ -153,7 +153,7 @@ def merge_settings(dest: Path) -> str:
     if not dest.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(json.dumps(template, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        return "создан"
+        return "created"
     current = json.loads(dest.read_text(encoding="utf-8"))
     hooks = current.setdefault("hooks", {})
     for event, entries in template["hooks"].items():
@@ -175,7 +175,7 @@ def merge_settings(dest: Path) -> str:
         merged.extend(rule for rule in rules if rule not in merged)
     current.setdefault("subagentPromptCacheTtl", template["subagentPromptCacheTtl"])
     dest.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return "объединён"
+    return "merged"
 
 
 def write_config(target: Path, godot_dir: str) -> str:
@@ -188,14 +188,14 @@ def write_config(target: Path, godot_dir: str) -> str:
         for key in added:
             config[key] = template[key]
         dest.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        return "версия обновлена, настройки проекта не тронуты" + (
-            f"; новые ключи с умолчаниями: {', '.join(added)}" if added else "")
+        return "version updated, the project's settings untouched" + (
+            f"; new keys with defaults: {', '.join(added)}" if added else "")
     config = json.loads((TEMPLATE / "harness.json").read_text(encoding="utf-8"))
     config["godot_dir"] = godot_dir or "."
     config["heavy_dirs"] = []  # an existing repo decides itself which folders leave git
     dest.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return ("создан; heavy_dirs пуст — впишите папки с тяжёлыми файлами, если хотите держать их вне git "
-            "и версионировать snapshot.py")
+    return ("created; heavy_dirs is empty — list the folders of heavy files to keep them out of git "
+            "and version them with snapshot.py")
 
 
 def install_rng(target: Path, godot_dir: str) -> str:
@@ -203,22 +203,22 @@ def install_rng(target: Path, godot_dir: str) -> str:
     game = target / godot_dir if godot_dir else target
     dest = game / config.get("rng_owner", "src/core/rng.gd")
     if dest.exists():
-        return "уже есть"
+        return "already there"
     for script in game.rglob("*.gd"):
         if not {"addons", "tools", "artifacts"} & set(script.relative_to(target).parts) and re.search(r"^class_name\s+Rng\b", script.read_text(errors="replace"), re.M):
-            return f"НЕ установлен: class_name Rng уже есть в {script.relative_to(target)} — укажите его в rng_owner"
+            return f"NOT installed: class_name Rng already exists in {script.relative_to(target)} — set it as rng_owner"
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(TEMPLATE / TEMPLATE_GODOT / "src/core/rng.gd", dest)
-    return "создан"
+    return "created"
 
 
 def install(target: Path, godot_dir: str) -> list[str]:
     report = [f"harness.json: {write_config(target, godot_dir)}"]
     for entry in HARNESS_OWNED:
         copy_entry(entry, target, godot_dir, overwrite=True)
-    report.append(f"файлы обвязки: {len(HARNESS_OWNED)} записей обновлено")
+    report.append(f"harness files: {len(HARNESS_OWNED)} entries updated")
     created = [p for e in PROJECT_OWNED if (p := copy_entry(e, target, godot_dir, overwrite=False))]
-    report.append("файлы проекта созданы: " + (", ".join(created) if created else "все уже были"))
+    report.append("project files created: " + (", ".join(created) if created else "all were there"))
     report.append(f"Rng: {install_rng(target, godot_dir)}")
     agents = (TEMPLATE / "AGENTS.md").read_text(encoding="utf-8")
     claude = (TEMPLATE / "CLAUDE.md").read_text(encoding="utf-8")
@@ -238,10 +238,10 @@ def cmd_new(args: argparse.Namespace) -> int:
     target = Path(args.dir).expanduser().resolve()
     args.godot_dir = norm(args.godot_dir)
     if not args.godot_dir:
-        print("Для нового проекта Godot-папка должна быть подпапкой (по умолчанию game)")
+        print("For a new project the Godot folder must be a subfolder (game by default)")
         return 1
     if target.exists() and any(target.iterdir()):
-        print(f"{target} не пуста. Для существующего проекта: python3 harness.py install {target}")
+        print(f"{target} is not empty. For an existing project: python3 harness.py install {target}")
         return 1
     shutil.copytree(TEMPLATE, target, ignore=shutil.ignore_patterns(
         ".git", ".godot", "artifacts", "versions", ".venv", "__pycache__", "*.pyc", ".DS_Store", "baselines",
@@ -256,11 +256,11 @@ def cmd_new(args: argparse.Namespace) -> int:
     config["heavy_dirs"] = ["art", f"{args.godot_dir}/assets"]
     write_config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     agents = target / "AGENTS.md"
-    agents.write_text(agents.read_text(encoding="utf-8").replace("<Название игры>", args.name), encoding="utf-8")
+    agents.write_text(agents.read_text(encoding="utf-8").replace("<Game title>", args.name), encoding="utf-8")
     (target / "README.md").write_text(
-        f"# {args.name}\n\nИгра на Godot 4.7 с агентской обвязкой godot-harness: правила — `AGENTS.md`, "
-        "порядок работы — `docs/flow.md`, устройство обвязки — `docs/harness.md`.\n", encoding="utf-8")
-    print(f"Проект создан: {target}")
+        f"# {args.name}\n\nA Godot 4.7 game with the godot-harness agent harness: rules — `AGENTS.md`, "
+        "workflow — `docs/flow.md`, how the harness works — `docs/harness.md`.\n", encoding="utf-8")
+    print(f"Project created: {target}")
     if args.no_setup:
         return 0
     extra = ["--name", args.name, "--commit"] + (["--no-venv"] if args.no_venv else [])
@@ -271,7 +271,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     target = Path(args.repo).expanduser().resolve()
     args.godot_dir = norm(args.godot_dir)
     if not (target / args.godot_dir / "project.godot").exists():
-        print(f"Нет {args.godot_dir}/project.godot в {target}. Укажите папку Godot-проекта: --godot-dir <путь>")
+        print(f"No {args.godot_dir}/project.godot in {target}. Name the Godot project folder: --godot-dir <path>")
         return 1
     for line in install(target, args.godot_dir):
         print(f"• {line}")

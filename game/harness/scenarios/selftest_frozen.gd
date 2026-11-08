@@ -24,4 +24,4 @@ func collect_state() -> Dictionary:
 
 func evaluate(state: Dictionary) -> void:
 	var probe_x: float = state["probe_x"]
-	expect(probe_x > 0.5, "проба не сдвинулась — симуляция стоит")
+	expect(probe_x > 0.5, "the probe did not move — the simulation stands still")

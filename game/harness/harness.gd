@@ -34,13 +34,13 @@ func _start() -> void:
 	var scenario_name := _options.get_string("scenario", "")
 	var path := SCENARIO_DIR + scenario_name + ".gd"
 	if not ResourceLoader.exists(path):
-		_report(false, PackedStringArray(["нет сценария %s" % path]), 0)
+		_report(false, PackedStringArray(["no scenario %s" % path]), 0)
 		return
 	var script := load(path) as GDScript
 	var instance: Object = script.new()
 	_scenario = instance as HarnessScenario
 	if _scenario == null:
-		_report(false, PackedStringArray(["%s не наследует HarnessScenario" % path]), 0)
+		_report(false, PackedStringArray(["%s does not extend HarnessScenario" % path]), 0)
 		return
 
 	_seed = _options.get_int("seed", 1)
@@ -106,9 +106,9 @@ func _finish() -> void:
 
 	var failures := _scenario.failures()
 	if _scenario.check_count() == 0:
-		failures.append("сценарий ничего не проверил: в evaluate() нет ни одного expect()")
+		failures.append("the scenario checked nothing: evaluate() has no expect()")
 	if _tick < _ticks_total and not _scenario.is_aborted():
-		failures.append("симуляция стояла: прошло %d тиков из %d" % [_tick, _ticks_total])
+		failures.append("the simulation stood still: %d ticks of %d passed" % [_tick, _ticks_total])
 	state["failures"] = failures
 	var passed := failures.is_empty()
 

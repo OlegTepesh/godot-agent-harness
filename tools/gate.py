@@ -81,17 +81,17 @@ class GateResult:
     def report(self) -> str:
         if self.verdict == "ok":
             infos = ", ".join(s.info or s.name for s in self.steps)
-            note = " (без изменений с прошлого прогона)" if self.cached else ""
-            return f"GATE OK {self.mode}: {infos} — {self.duration_s:.1f} с{note}"
-        lines = [f"GATE {self.verdict.upper()} {self.mode} — {self.duration_s:.1f} с"
-                 + (" (кэш: с прошлого красного прогона ничего не менялось)" if self.cached else "")]
+            note = " (unchanged since the last run)" if self.cached else ""
+            return f"GATE OK {self.mode}: {infos} — {self.duration_s:.1f} s{note}"
+        lines = [f"GATE {self.verdict.upper()} {self.mode} — {self.duration_s:.1f} s"
+                 + (" (cached: nothing changed since the last red run)" if self.cached else "")]
         for step in self.steps:
             mark = "✓" if step.ok else "✗"
             lines.append(f"{mark} {step.name}" + (f": {step.info}" if step.info else ""))
             if not step.ok:
                 lines += [f"    {line}" for line in step.lines[:25]]
                 if len(step.lines) > 25:
-                    lines.append(f"    … и ещё {len(step.lines) - 25}")
+                    lines.append(f"    … and {len(step.lines) - 25} more")
         return "\n".join(lines)
 
 
@@ -148,9 +148,9 @@ def _timed(func: Callable[..., Step]) -> Callable[..., Step]:
 def _godot_step(name: str, result: godot.RunResult, info: str = "") -> Step:
     lines = [str(i) for i in result.issues]
     if result.marker_missing:
-        lines.insert(0, f"нет строки «{result.marker_missing}» — процесс упал или завис")
+        lines.insert(0, f"no \"{result.marker_missing}\" line — the process crashed or hung")
     if not result.ok:
-        lines.append(f"лог: {rel(result.log_path)}")
+        lines.append(f"log: {rel(result.log_path)}")
     return Step(name, result.ok, lines, info, infra=result.verdict in ("timeout", "infra"))
 
 
@@ -170,12 +170,12 @@ def scenario_coverage(game: Path = GAME) -> list[str]:
     covered |= set(read_json(FIXTURES / "fixtures.json", {}).get("failing_scenarios", []))
     scenario_dir = game / "harness" / "scenarios"
     present = {path.stem for path in scenario_dir.glob("*.gd")}
-    lines = [f"tools/scenarios.json: not_in_gate.{name} без причины — напиши, почему гейт его не запускает"
+    lines = [f"tools/scenarios.json: not_in_gate.{name} has no reason — write why the gate does not run it"
              for name, reason in exempt.items() if not isinstance(reason, str) or not reason.strip()]
-    lines += [f"tools/scenarios.json: not_in_gate.{name} — сценария {name}.gd нет, убери запись"
+    lines += [f"tools/scenarios.json: not_in_gate.{name} — there is no scenario {name}.gd, remove the entry"
               for name in sorted(set(exempt) - present)]
-    lines += [f"{rel(scenario_dir / (name + '.gd'))}: сценарий не запускается гейтом — добавь его в "
-              "tools/scenarios.json (headless или window) или в not_in_gate с причиной"
+    lines += [f"{rel(scenario_dir / (name + '.gd'))}: the gate never runs this scenario — add it to "
+              "tools/scenarios.json (headless or window) or to not_in_gate with a reason"
               for name in sorted(present - covered - set(exempt))]
     return lines
 
@@ -185,7 +185,7 @@ def step_import(game: Path = GAME, force: bool = False) -> Step:
     state_path = GATE_DIR / ("import_state.json" if game == GAME else "import_state_selftest.json")
     fingerprint = import_fingerprint(game)
     if not force and (game / ".godot").exists() and read_json(state_path, {}).get("fingerprint") == fingerprint:
-        return Step("import", True, info="import не нужен")
+        return Step("import", True, info="import not needed")
     result = godot.run(["--import"], "import", 240, game=game)
     if result.ok:
         write_json(state_path, {"fingerprint": fingerprint})
@@ -197,10 +197,10 @@ def step_check(game: Path = GAME) -> Step:
     result = godot.run(["--script", "res://harness/check_all.gd"], "check", 120, marker=CHECK_MARKER, game=game)
     match = re.search(r"CHECK_ALL DONE files=(\d+) failed=(\d+)", result.output)
     files = int(match.group(1)) if match else 0
-    step = _godot_step("check", result, f"{files} файлов загружено")
+    step = _godot_step("check", result, f"{files} files loaded")
     for failed in re.findall(r"^CHECK_ALL FAIL (\S+)", result.output, re.M):
         step.ok = False
-        step.lines.insert(0, f"{failed}: не загрузился")
+        step.lines.insert(0, f"{failed}: did not load")
     return step
 
 
@@ -229,11 +229,11 @@ def _orphan_lines(output: str) -> list[str]:
         elif suite := TEST_SUITE_LINE.match(line):
             where = Path(suite.group(1)).name
         elif orphans := ORPHAN_LINE.search(line):
-            lines.append(f"{where or 'тесты'}: висячих нод {orphans.group(1)} — нода осталась вне дерева и не "
-                         "освобождена. В тесте: auto_free(…) или free(); если её создаёт код игры — это утечка")
+            lines.append(f"{where or 'tests'}: {orphans.group(1)} orphan node(s) — a node was left outside the tree "
+                         "and never freed. In a test: auto_free(…) or free(); if game code creates it, it is a leak")
     summary = ORPHAN_SUMMARY.search(output)
     if not lines and summary and int(summary.group(1)) > 0:
-        lines.append(f"тесты: висячих нод {summary.group(1)} по итогу GdUnit, тест не определён — смотри лог")
+        lines.append(f"tests: {summary.group(1)} orphan node(s) in the GdUnit summary, test unknown — see the log")
     return lines
 
 
@@ -250,17 +250,17 @@ def step_tests(targets: list[str], label: str, game: Path = GAME, check_count: b
     reports = sorted(report_dir.glob("*/results.xml"))
     if not reports:
         step.ok = False
-        step.lines.insert(0, "нет JUnit-отчёта: раннер тестов упал раньше конца")
+        step.lines.insert(0, "no JUnit report: the test runner died before the end")
         return step
     total, failures = _parse_junit(reports[-1])
-    step.info = f"{total} тестов"
+    step.info = f"{total} tests"
     failures += _orphan_lines(result.output)
     if failures:
         step.ok = False
         step.lines = failures + step.lines
     if total == 0:
         step.ok = False
-        step.lines.insert(0, f"не найдено ни одного теста в {', '.join(targets)}")
+        step.lines.insert(0, f"no tests found in {', '.join(targets)}")
     if check_count and step.ok:
         step = _check_test_count(step, label, total)
     return step
@@ -271,8 +271,8 @@ def _check_test_count(step: Step, label: str, total: int) -> Step:
     known = counts.get(label, 0)
     if total < known:
         step.ok = False
-        step.lines.insert(0, f"тестов стало меньше: было {known}, стало {total}. Пропал набор? Если тесты "
-                             "удалены намеренно — tools/py tools/gate.py --accept-test-count (подтверждает человек)")
+        step.lines.insert(0, f"fewer tests: {known} before, {total} now. A suite went missing? If the tests "
+                             "were removed on purpose — tools/py tools/gate.py --accept-test-count (the human confirms)")
     elif total > known:
         counts[label] = total
         write_json(TEST_COUNTS, counts)
@@ -290,7 +290,7 @@ def run_scenario(name: str, seed: int, args: list[str], *, window: bool = False,
     verdict = RESULT_LINE.search(result.output)
     problems = FAIL_LINE.findall(result.output)
     if verdict and verdict.group(1) == "FAIL" and not problems:
-        problems = ["сценарий вернул FAIL"]
+        problems = ["the scenario returned FAIL"]
     return result, read_json(state_path, {}), problems
 
 
@@ -321,15 +321,15 @@ def step_scenarios(accept_digests: str = "") -> Step:
                     digests[key] = digest
                 elif key not in digests:
                     step.ok = False
-                    step.lines.append(f"{label}: нет эталона дайджеста — tools/py tools/gate.py --accept-new-digests")
+                    step.lines.append(f"{label}: no reference digest — tools/py tools/gate.py --accept-new-digests")
                 elif digests[key] != digest:
                     step.ok = False
-                    step.lines.append(f"{label}: дайджест изменился ({digests[key]} → {digest}). Поведение при том же "
-                                      "сиде стало другим. Намеренно (баланс, правила) — --accept-digests (подтверждает "
-                                      "человек), иначе это регрессия")
+                    step.lines.append(f"{label}: digest changed ({digests[key]} → {digest}). The same seed now behaves "
+                                      "differently. On purpose (balance, rules) — --accept-digests (the human "
+                                      "confirms), otherwise it is a regression")
     if accept_digests:
         write_json(DIGESTS, digests)
-    step.info = f"{runs} прогонов"
+    step.info = f"{runs} runs"
     return step
 
 
@@ -342,9 +342,9 @@ def step_window_smoke() -> Step:
             result, _state, problems = run_scenario(entry["scenario"], seed, entry.get("args", []), window=True)
             if not result.ok or problems:
                 step.ok = False
-                label = f"{entry['scenario']} (окно)"
+                label = f"{entry['scenario']} (window)"
                 step.lines += [f"{label}: {p}" for p in problems] + [f"{label}: {l}" for l in _godot_step(label, result).lines]
-    step.info = "запуск с окном"
+    step.info = "windowed run"
     return step
 
 
@@ -387,7 +387,7 @@ def step_self_test() -> Step:
             caught += 1
         else:
             step.ok = False
-            step.lines.append(f"{fixture['file']}: стадия {fixture['stage']} не поймала «{fixture['expect']}» — гейт ослеп")
+            step.lines.append(f"{fixture['file']}: stage {fixture['stage']} did not catch \"{fixture['expect']}\" — the gate went blind")
 
     if spec.get("failing_scenarios"):
         step_import()  # class cache for the real project; its own errors are the fast gate's business
@@ -395,14 +395,14 @@ def step_self_test() -> Step:
         result, _state, problems = run_scenario(scenario, 1, [])
         if RESULT_LINE.search(result.output) is None:
             step.ok = False
-            step.lines.append(f"сценарий {scenario} не дошёл до вердикта — харнесс не загрузился или завис")
-            step.lines += [str(i) for i in result.issues[:5]] + [f"лог: {rel(result.log_path)}"]
+            step.lines.append(f"scenario {scenario} reached no verdict — the harness did not load or hung")
+            step.lines += [str(i) for i in result.issues[:5]] + [f"log: {rel(result.log_path)}"]
         elif not problems:
             step.ok = False
-            step.lines.append(f"сценарий {scenario} должен падать, а прошёл — проверка «симуляция идёт» сломана")
+            step.lines.append(f"scenario {scenario} must fail but passed — the \"simulation is running\" check is broken")
         else:
             caught += 1
-    step.info = f"{caught} сломанных примеров пойманы"
+    step.info = f"{caught} broken examples caught"
     return step
 
 
@@ -473,13 +473,13 @@ def _stop_hook(result: GateResult, payload: dict) -> int:
     count = streak.get("count", 0) + 1 if streak.get("failure") == failure_id and payload.get("stop_hook_active") else 1
     write_json(streak_path, {"failure": failure_id, "count": count})
     if count >= RELEASE_AFTER_BLOCKS:
-        message = (f"ГЕЙТ КРАСНЫЙ: ход отпущен после {count} одинаковых блокировок подряд, код сломан.\n{report}\n"
-                   "Агент: опиши пользователю, что не получается починить, и не правь гейт.")
+        message = (f"GATE RED: the turn was let go after {count} identical blocks in a row, the code is broken.\n{report}\n"
+                   "Agent: tell the user what you cannot fix, and do not touch the gate.")
         print(json.dumps({"systemMessage": message}, ensure_ascii=False))
         return 0
     print(report, file=sys.stderr)
-    print("\nХод не закончен: гейт красный. Почини причину в коде (не гейт, не тесты, не пороги) "
-          "и закончи ход снова. Две неудачные попытки на одной ошибке — откати правку и опиши проблему.",
+    print("\nThe turn is not over: the gate is red. Fix the cause in the code (not the gate, the tests or the "
+          "thresholds) and end the turn again. Two failed attempts at one error — revert the edit and describe the problem.",
           file=sys.stderr)
     return 2
 
@@ -522,8 +522,8 @@ def main() -> int:
 
     _record(result)
     if options.fast and result.duration_s > FAST_BUDGET_S and not result.cached:
-        print(f"ВНИМАНИЕ: --fast шёл {result.duration_s:.0f} с при бюджете {FAST_BUDGET_S:.0f} с — "
-              "вынеси медленное в --full", file=sys.stderr)
+        print(f"WARNING: --fast took {result.duration_s:.0f} s against a budget of {FAST_BUDGET_S:.0f} s — "
+              "move the slow part to --full", file=sys.stderr)
     if options.hook == "stop":
         return _stop_hook(result, payload)
     print(result.report())

@@ -123,7 +123,7 @@ GODOT3_TOKENS: tuple[tuple[str, str], ...] = (
     (r"^\s*export(\s*\(|\s+var\b)", "@export var"),
     (r"^\s*onready\s+var\b", "@onready var"),
     (r"^\s*tool\s*$", "@tool"),
-    (r"\bsetget\b", "свойство с set(value): / get:"),
+    (r"\bsetget\b", "a property with set(value): / get:"),
     (r"\.instance\(\)", ".instantiate()"),
     (r"\bKinematicBody(2D)?\b", "CharacterBody3D / CharacterBody2D"),
     (r"\bSpatial\b", "Node3D"),

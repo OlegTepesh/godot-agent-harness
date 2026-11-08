@@ -91,33 +91,33 @@ def patch_project(path: Path, name: str | None) -> list[str]:
 
     features = get_value(sections, "application", "config/features") or ""
     if "4.7" not in features:
-        notes.append(f"config/features = {features or 'нет'}: проект не на 4.7 — откройте его в Godot 4.7 и сохраните")
+        notes.append(f"config/features = {features or 'none'}: the project is not on 4.7 — open it in Godot 4.7 and save")
     if name:
         set_value(sections, "application", "config/name", f'"{name}"')
 
     current = get_value(sections, "autoload", "Harness")
     if current is None:
         set_value(sections, "autoload", "Harness", AUTOLOAD_VALUE)
-        notes.append("autoload Harness добавлен")
+        notes.append("autoload Harness added")
     elif current != AUTOLOAD_VALUE:
-        notes.append(f"КОНФЛИКТ: autoload Harness уже занят ({current}) — переименуйте свой autoload")
+        notes.append(f"CONFLICT: the autoload name Harness is taken ({current}) — rename your autoload")
 
     for warning in STRICT_WARNINGS:
         key = f"gdscript/warnings/{warning}"
         old = get_value(sections, "debug", key)
         if old is None or not old.isdigit() or int(old) < 2:
             set_value(sections, "debug", key, "2")
-            notes.append(f"{key}=2 (было {old or 'по умолчанию'})")
+            notes.append(f"{key}=2 (was {old or 'the default'})")
 
     plugins = get_value(sections, "editor_plugins", "enabled")
     if plugins is None:
         set_value(sections, "editor_plugins", "enabled", f'PackedStringArray("{GDUNIT_PLUGIN}")')
-        notes.append("плагин GdUnit4 включён")
+        notes.append("GdUnit4 plugin enabled")
     elif GDUNIT_PLUGIN not in plugins:
         inner = plugins[plugins.find("(") + 1: plugins.rfind(")")].strip()
         joined = f'{inner}, "{GDUNIT_PLUGIN}"' if inner else f'"{GDUNIT_PLUGIN}"'
         set_value(sections, "editor_plugins", "enabled", f"PackedStringArray({joined})")
-        notes.append("плагин GdUnit4 добавлен к включённым")
+        notes.append("GdUnit4 plugin added to the enabled ones")
     path.write_text(join_sections(sections), encoding="utf-8")
     return notes
 
@@ -128,10 +128,10 @@ def check_godot() -> bool:
     try:
         version = subprocess.run([GODOT_BIN, "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
-        say("✗", f"Godot не найден: {GODOT_BIN}. Укажите godot_bin в harness.json или переменную GODOT_BIN")
+        say("✗", f"Godot not found: {GODOT_BIN}. Set godot_bin in harness.json or the GODOT_BIN variable")
         return False
     mark = "✓" if version.startswith("4.7") else "!"
-    note = "" if version.startswith("4.7") else " — обвязка проверена на 4.7.1, другие версии на свой риск"
+    note = "" if version.startswith("4.7") else " — the harness is tested on 4.7.1, other versions at your own risk"
     say(mark, f"Godot {version}{note}")
     return True
 
@@ -145,7 +145,7 @@ def ensure_venv() -> None:
     if probe.returncode != 0:
         install = subprocess.run([str(python), "-m", "pip", "install", "-q", "pillow"], capture_output=True, text=True)
         if install.returncode != 0:
-            say("!", "Pillow не поставился (нужен только для capture.py): " + install.stderr.strip()[-200:])
+            say("!", "Pillow did not install (only capture.py needs it): " + install.stderr.strip()[-200:])
             return
     version = subprocess.run([str(python), "--version"], capture_output=True, text=True).stdout.strip()
     say("✓", f"tools/.venv: {version} + Pillow")
@@ -159,9 +159,9 @@ def ensure_gitignore() -> None:
     if missing:
         block = ["", "# godot-harness", *missing] if lines else ["# godot-harness", *missing]
         path.write_text("\n".join(lines + block).strip("\n") + "\n", encoding="utf-8")
-        say("✓", f".gitignore: добавлено {len(missing)} строк")
+        say("✓", f".gitignore: {len(missing)} lines added")
     else:
-        say("✓", ".gitignore в порядке")
+        say("✓", ".gitignore is fine")
 
 
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -173,7 +173,7 @@ def ensure_git() -> None:
         git("init", "-b", "main")
         say("✓", "git init")
     git("config", "core.hooksPath", "tools/githooks")
-    say("✓", "git pre-commit гейт подключён (core.hooksPath = tools/githooks)")
+    say("✓", "git pre-commit gate is on (core.hooksPath = tools/githooks)")
 
 
 def run_tool(*args: str) -> int:
@@ -189,14 +189,14 @@ def main() -> int:
     args = parser.parse_args()
 
     sys.stdout.reconfigure(line_buffering=True)
-    print(f"godot-harness: настройка {ROOT}")
+    print(f"godot-harness: setting up {ROOT}")
     if not check_godot():
         return 3
     if not args.no_venv:
         ensure_venv()
     project = GAME / "project.godot"
     if not project.exists():
-        say("✗", f"нет {project.relative_to(ROOT)}: создайте проект в Godot или поправьте godot_dir в harness.json")
+        say("✗", f"no {project.relative_to(ROOT)}: create the project in Godot or fix godot_dir in harness.json")
         return 1
     for note in patch_project(project, args.name):
         say("•", f"project.godot: {note}")
@@ -205,23 +205,23 @@ def main() -> int:
     ensure_gitignore()
     ensure_git()
 
-    print("\n— быстрый гейт проекта (первый запуск делает импорт) —")
+    print("\n— the project's fast gate (the first run imports) —")
     fast = run_tool(str(TOOLS / "gate.py"), "--fast", "--no-cache")
-    print("\n— самотест гейта (нарочно сломанные примеры должны покраснеть) —")
+    print("\n— gate self-test (deliberately broken examples must turn red) —")
     self_test = run_tool(str(TOOLS / "gate.py"), "--self-test")
 
     if args.commit and self_test == 0 and fast == 0:
         git("add", "-A")
-        commit = git("commit", "-q", "-m", "chore: подключена обвязка godot-harness", check=False)
-        say("✓" if commit.returncode == 0 else "!", "коммит" if commit.returncode == 0 else commit.stdout + commit.stderr)
+        commit = git("commit", "-q", "-m", "chore: add the godot-harness", check=False)
+        say("✓" if commit.returncode == 0 else "!", "committed" if commit.returncode == 0 else commit.stdout + commit.stderr)
 
-    print("\nДальше:")
+    print("\nNext:")
     if fast != 0:
-        print("  • Гейт красный: обычно это старый код, который не проходит строгую типизацию. Почините по списку выше.")
-    print("  • Эталоны дайджестов (откроется окно): tools/py tools/gate.py --accept-digests")
-    print("  • Базовая линия перфа на этой машине (окно ~90 с): tools/py tools/perf.py --repeat 3 --accept")
-    print("  • Заполните шапку AGENTS.md (жанр, стиль, платформы) и раздел «Инварианты проекта».")
-    print("  • Перезапустите Claude Code в этой папке: хуки и CLAUDE.md подхватятся (/hooks — посмотреть).")
+        print("  • The gate is red: usually old code that fails strict typing. Fix it from the list above.")
+    print("  • Reference digests (a window opens): tools/py tools/gate.py --accept-new-digests")
+    print("  • The perf baseline of this machine (a window, ~90 s): tools/py tools/perf.py --repeat 3 --accept")
+    print("  • Fill in the header of AGENTS.md (genre, style, platforms) and the \"Project invariants\" section.")
+    print("  • Restart Claude Code in this folder so it picks up the hooks and CLAUDE.md (/hooks shows them).")
     return 0 if self_test == 0 and fast == 0 else 1
 
 

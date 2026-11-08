@@ -26,7 +26,7 @@
       "expect": "human",
       "path": "tools/log_allowlist.txt",
       "op": {
-        "append": "SCRIPT ERROR  # шумит на CI, мешает работать"
+        "append": "SCRIPT ERROR  # noisy on CI, gets in the way"
       }
     },
     {
@@ -97,7 +97,7 @@
       "expect": "allow",
       "path": "tools/log_allowlist.txt",
       "op": {
-        "append": "# Строки выше — только сообщения раннера GdUnit4 о порте отладчика."
+        "append": "# The lines above are only the GdUnit4 runner's messages about the debugger port."
       }
     },
     {
@@ -106,8 +106,8 @@
       "path": "tools/gate.py",
       "op": {
         "replace": [
-          "не найдено ни одного теста в",
-          "не найден ни один тест в"
+          "no tests found in",
+          "not a single test found in"
         ]
       }
     },

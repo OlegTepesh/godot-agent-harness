@@ -4,18 +4,18 @@ description: Create a milestone version vMAJOR.MINOR_slug - git tag plus a dedup
 disable-model-invocation: true
 ---
 
-# /version — веха проекта
+# /version — a project milestone
 
-Версия — это git-тег и снимок тяжёлых файлов (`heavy_dirs` из `harness.json`) в `versions/<имя>/`. Хранилище без дублей: место тратится только на изменившиеся файлы. Но снимок на каждую мелочь всё равно раздувает диск, поэтому — только на вехах.
+A version is a git tag plus a snapshot of the heavy files (`heavy_dirs` of `harness.json`) in `versions/<name>/`. The store is deduplicated: only changed files take space. Still, a snapshot of every small thing bloats the disk, so — only at milestones.
 
-1. Проверь, что это веха:
-   - **minor** (`v0.3_added_face`) — законченная видимая фича или набор ассетов;
-   - **major** (`v1.0_vertical_slice`) — играбельная веха.
+1. Check that it is a milestone:
+   - **minor** (`v0.3_added_face`) — a finished visible feature or a set of assets;
+   - **major** (`v1.0_vertical_slice`) — a playable milestone.
 
-   Если веха спорная, спроси человека.
-2. Посмотри существующие версии: `tools/py tools/snapshot.py list`. Номер новой должен быть больше последнего.
-3. Закоммить всё; дерево должно быть чистым.
-4. Создай версию: `tools/py tools/snapshot.py create vX.Y_slug --note "что вошло"`. Скрипт сам прогонит `gate.py --full` (красный — снимка не будет), поставит тег и скопирует тяжёлые файлы.
-5. Сообщи человеку: имя, коммит, сколько добавилось на диске (из вывода скрипта).
+   If it is debatable, ask the human.
+2. Look at the existing versions: `tools/py tools/snapshot.py list`. The new number must be greater than the last.
+3. Commit everything; the tree must be clean.
+4. Create the version: `tools/py tools/snapshot.py create vX.Y_slug --note "what went in"`. The script runs `gate.py --full` itself (red — no snapshot), sets the tag and copies the heavy files.
+5. Tell the human: the name, the commit, how much was added on disk (from the script's output).
 
-Восстановление: `tools/py tools/snapshot.py restore <имя> [--to DIR]` для файлов и `git checkout <имя>` для кода.
+Restoring: `tools/py tools/snapshot.py restore <name> [--to DIR]` for the files and `git checkout <name>` for the code.

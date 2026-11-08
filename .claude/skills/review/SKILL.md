@@ -4,26 +4,26 @@ description: Pre-merge review of a finished feature's diff by a model from anoth
 disable-model-invocation: true
 ---
 
-# /review — ревью фичи другой моделью
+# /review — a feature review by another model
 
-Ревью той же моделью повторяет её же рассуждения, поэтому ревьюит Codex. Ревью делается перед слиянием или в конце фичи, а не после каждой правки.
+A review by the same model repeats its own reasoning, so Codex reviews. The review happens before merging or at the end of a feature, not after every edit.
 
-1. Определи базу диффа: последний тег версии (`git describe --tags --abbrev=0`), коммит до начала фичи или то, что назвал человек. Проверь, что `tools/py tools/gate.py --full` зелёный.
-2. Сохрани дифф и бриф:
+1. Find the base of the diff: the last version tag (`git describe --tags --abbrev=0`), the commit before the feature started, or what the human named. Check that `tools/py tools/gate.py --full` is green.
+2. Save the diff and a brief:
    ```bash
    mkdir -p artifacts/review && STAMP=$(date +%Y%m%d-%H%M%S)
-   git diff <база>..HEAD -- . ':!*/addons/*' > artifacts/review/$STAMP.diff
+   git diff <base>..HEAD -- . ':!*/addons/*' > artifacts/review/$STAMP.diff
    ```
-   Бриф `artifacts/review/$STAMP-brief.md` содержит:
-   - что делает фича;
-   - ссылку на спеку `docs/specs/…`, если она есть;
-   - на что смотреть особенно (перф горячих путей, инварианты из AGENTS.md);
-   - записи `docs/gate-changes.md` за фичу (их видно в диффе этого файла): правки гейта, которые ревьюер гейта пропустил без человека. Попроси Codex проверить, не ослабляет ли какая-то из них гейт вместе с остальным диффом.
-3. Запусти Codex только на чтение:
+   The brief `artifacts/review/$STAMP-brief.md` holds:
+   - what the feature does;
+   - a link to the spec `docs/specs/…`, if there is one;
+   - what to look at especially (hot-path perf, the invariants of AGENTS.md);
+   - the feature's entries of `docs/gate-changes.md` (visible in that file's diff): gate edits the gate reviewer passed without the human. Ask Codex to check, together with the rest of the diff, whether any of them weakens the gate.
+3. Run Codex read-only:
    ```bash
    codex exec -s read-only -C "$PWD" -o artifacts/review/$STAMP-codex.md \
-     "Ты ревьюер. Прочитай AGENTS.md, artifacts/review/$STAMP-brief.md и дифф artifacts/review/$STAMP.diff. Найди реальные ошибки поведения, нарушения инвариантов AGENTS.md, проблемы перфа горячих путей и тесты, которые ничего не доказывают. Без замечаний по стилю. Формат: путь:строка — проблема — почему важно — что сделать; в конце вердикт одной строкой. Ничего не меняй в файлах."
+     "You are a reviewer. Read AGENTS.md, artifacts/review/$STAMP-brief.md and the diff artifacts/review/$STAMP.diff. Find real behaviour bugs, violations of the AGENTS.md invariants, hot-path perf problems and tests that prove nothing. No style remarks. Format: path:line — problem — why it matters — what to do; a one-line verdict at the end. Change no files."
    ```
-   Если Codex недоступен или упал, вызови субагента `reviewer` с тем же брифом и диффом.
-4. Разбери замечания: что чинить сейчас, что отложить и почему, что неверно. Покажи человеку короткий список. Серьёзное чини с тестом, который сначала краснеет.
-5. Покажи человеку новые записи `docs/gate-changes.md` за фичу: файл, причина ревьюера, одна строка о сути правки. Если записей нет, так и скажи. Правку, с которой человек не согласен, откатывают отдельным коммитом.
+   If Codex is unavailable or crashed, call the `reviewer` subagent with the same brief and diff.
+4. Go through the remarks: what to fix now, what to postpone and why, what is wrong. Show the human a short list. Fix the serious ones with a test that is red first.
+5. Show the human the feature's new entries of `docs/gate-changes.md`: the file, the reviewer's reason, one line on the gist of the edit. If there are none, say so. An edit the human disagrees with is reverted in a separate commit.

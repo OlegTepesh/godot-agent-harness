@@ -20,22 +20,22 @@ def staged_heavy_files() -> list[str]:
     for name in filter(None, names):
         path = ROOT / name
         if path.exists() and path.stat().st_size > MAX_COMMIT_MB * 1_000_000:
-            heavy.append(f"{name} ({path.stat().st_size / 1_000_000:.1f} МБ)")
+            heavy.append(f"{name} ({path.stat().st_size / 1_000_000:.1f} MB)")
     return heavy
 
 
 def main() -> int:
     heavy = staged_heavy_files()
     if heavy:
-        print(f"Коммит остановлен: файлы больше {MAX_COMMIT_MB:g} МБ не идут в git:")
+        print(f"Commit stopped: files over {MAX_COMMIT_MB:g} MB do not go into git:")
         for item in heavy:
             print(f"  {item}")
-        where = ", ".join(HEAVY_DIRS) if HEAVY_DIRS else "папку из heavy_dirs (harness.json; сейчас список пуст)"
-        print(f"Тяжёлое держим вне git: кладём в {where} и версионируем tools/snapshot.py.")
+        where = ", ".join(HEAVY_DIRS) if HEAVY_DIRS else "a folder of heavy_dirs (harness.json; the list is empty now)"
+        print(f"Heavy files stay out of git: put them in {where} and version them with tools/snapshot.py.")
         return 1
     gate = subprocess.run([sys.executable, str(ROOT / "tools" / "gate.py"), "--fast"], cwd=ROOT)
     if gate.returncode != 0:
-        print("Коммит остановлен: gate.py --fast красный.")
+        print("Commit stopped: gate.py --fast is red.")
     return gate.returncode
 
 

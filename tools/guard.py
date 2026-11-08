@@ -19,7 +19,7 @@ against Godot 3 API.
 
 The human's decision does not stop the work (harness.json "human_decisions": "defer", the default): the
 action is denied and queued (tools/approvals.py), the agent goes on, and the human answers at the end of the
-turn ("одобряю 2"); the repeated action then finds the human's one-time token and passes. With "ask" the
+turn ("approve 2"); the repeated action then finds the human's one-time token and passes. With "ask" the
 human gets the usual modal question instead.
 
 Reads the hook JSON on stdin, answers with permissionDecision JSON on stdout. Silent = allow.
@@ -55,8 +55,8 @@ _SCRIPT_WRITE = re.compile(
 _RAW_GODOT = re.compile(r"Godot\.app/Contents/MacOS/Godot|(^|[;&|(]\s*)godot\s")
 # --accept-new-digests is not here: it only adds baselines for scenarios that have none.
 _ACCEPT = re.compile(r"--accept-digests|--accept-test-count|--allow-regression")
-_ACCEPT_WHAT = {"--accept-digests": "принять изменившиеся дайджесты", "--accept-test-count": "принять меньшее число тестов",
-                "--allow-regression": "принять регрессию перфа"}
+_ACCEPT_WHAT = {"--accept-digests": "accept changed digests", "--accept-test-count": "accept a smaller test count",
+                "--allow-regression": "accept a perf regression"}
 # The installer overwrites harness files, protected ones included, from another folder.
 _INSTALL = re.compile(r"\bharness\.py\b[^;&|]*?\b(install|new)\b\s*([^\s;&|]*)")
 # Only the UserPromptSubmit hook, fed by the human's messages, may record approvals.
@@ -82,16 +82,16 @@ def decision(kind: str, reason: str) -> dict:
 
 
 def _red(what: str) -> dict:
-    return decision("deny", f"{what} — часть гейта, а гейт сейчас красный. Храповик: сначала почини код, "
-                            "а не проверку. Если гейт сломан сам, опиши это человеку.")
+    return decision("deny", f"{what} — part of the gate, and the gate is red now. Ratchet: fix the code first, "
+                            "not the check. If the gate itself is broken, describe it to the human.")
 
 
 def _approved(summary: str, *keys: str) -> dict | None:
     numbers = consume(*keys)
     if numbers is None:
         return None
-    named = ", ".join(f"#{n}" for n in numbers if n) or "заранее"
-    return decision("allow", f"{summary} — одобрено человеком ({named}).")
+    named = ", ".join(f"#{n}" for n in numbers if n) or "ahead of time"
+    return decision("allow", f"{summary} — approved by the human ({named}).")
 
 
 def _human(key: str | list[str], summary: str, reason: str, detail: str = "") -> dict:
@@ -104,39 +104,41 @@ def _human(key: str | list[str], summary: str, reason: str, detail: str = "") ->
     if HUMAN_DECISIONS == "ask":
         return decision("ask", reason)
     number = defer(keys[0] if len(keys) == 1 else "+".join(keys), summary, reason, detail)
-    return decision("deny", f"{reason} Решение отложено до человека: #{number} (artifacts/gate/pending.md). Не жди его "
-                            "и не обходи: делай остальную работу, а в отчёте в конце хода перечисли отложенные решения. "
-                            f"Когда человек ответит «одобряю {number}», повтори это же действие — хук пропустит его.")
+    return decision("deny", f"{reason} The decision waits for the human: #{number} (artifacts/gate/pending.md). Do not "
+                            "wait for it and do not work around it: do the rest of the work, and list the waiting decisions "
+                            f"in the report at the end of the turn. When the human answers \"approve {number}\", repeat this "
+                            "same action — the hook lets it through.")
 
 
 def _reviewed_decision(tool_name: str, tool_input: dict, path: str) -> dict:
     """A protected-file edit that does not only tighten the gate: red — deny, the protection itself — the
     human, anything else — the gate reviewer, called here, so the agent neither words nor relays it."""
     if gate_is_red():
-        return _red(f"Файл {path}")
+        return _red(f"File {path}")
     target = ROOT / path
     try:
         current = target.read_text(encoding="utf-8") if target.exists() else ""
     except (OSError, UnicodeDecodeError):
-        return _red(f"Файл {path}")
+        return _red(f"File {path}")
     after = _text_after_edit(tool_name, tool_input, current)
     if after is None:
-        return decision("deny", f"Файл {path} — часть гейта. Правка не применяется однозначно (old_string не найден "
-                                "или встречается не один раз): перечитай файл и повтори правку.")
+        return decision("deny", f"File {path} is part of the gate. The edit does not apply unambiguously (old_string "
+                                "not found or found more than once): read the file again and repeat the edit.")
     from gate_reviewer import review, unified_diff  # only here: every other tool call stays instant
-    key, summary, diff = edit_key(path, after), f"правка {path}", unified_diff(path, current, after)
+    key, summary, diff = edit_key(path, after), f"edit of {path}", unified_diff(path, current, after)
     if is_human_only(path):
-        return _human(key, summary, f"Файл {path} — механизм защиты гейта, настройки проекта или эталоны: "
-                                    "его правку решает только человек.", diff)
+        return _human(key, summary, f"File {path} is the gate's protection, the project settings or the baselines: "
+                                    "only the human decides on its edit.", diff)
     approved = _approved(summary, key)
     if approved:
         return approved
     verdict = review(path, current, after)
     if verdict.verdict == "allow":
-        who = verdict.reviewer.capitalize() or "ревьюер"
-        return decision("allow", f"Файл {path} — часть гейта. Ревьюер гейта ({who}) пропустил правку: {verdict.reason} "
-                                 "Запись — в docs/gate-changes.md.")
-    return _human(key, summary, f"Файл {path} — часть гейта. Ревьюер гейта отдал правку человеку: {verdict.reason}", diff)
+        who = verdict.reviewer.capitalize() or "reviewer"
+        return decision("allow", f"File {path} is part of the gate. The gate reviewer ({who}) let the edit pass: "
+                                 f"{verdict.reason} Journaled in docs/gate-changes.md.")
+    return _human(key, summary, f"File {path} is part of the gate. The gate reviewer left the edit to the human: "
+                                f"{verdict.reason}", diff)
 
 
 def _lowered_warnings(old_text: str, new_text: str) -> list[str]:
@@ -238,8 +240,8 @@ def check_file_edit(tool_name: str, tool_input: dict) -> dict | None:
         return None
     path = rel(raw_path)
     if path in HOOK_ONLY:
-        return decision("deny", f"{path} пишут только хуки: очередь решений — guard.py, одобрения — хук сообщений "
-                                "человека. Отложенное решение человек принимает словами в чате.")
+        return decision("deny", f"Only the hooks write {path}: the queue — guard.py, approvals — the hook of the "
+                                "human's messages. The human takes a waiting decision with words in the chat.")
     if is_protected(path):
         if _only_tightens(tool_name, tool_input, path):
             return None
@@ -249,65 +251,65 @@ def check_file_edit(tool_name: str, tool_input: dict) -> dict | None:
         after = _text_after_edit(tool_name, tool_input, current)
         lowered = _lowered_warnings(current, after) if after is not None else []
         if lowered:
-            what = f"Ослабление строгих предупреждений ({', '.join(lowered)})"
+            what = f"Lowering strict warnings ({', '.join(lowered)})"
             if gate_is_red():
                 return _red(what)
             from gate_reviewer import unified_diff
-            return _human(edit_key(PROJECT_FILE, after), f"{what} в {PROJECT_FILE}",
-                          f"{what} — часть гейта, решает человек.", unified_diff(PROJECT_FILE, current, after))
+            return _human(edit_key(PROJECT_FILE, after), f"{what} in {PROJECT_FILE}",
+                          f"{what} is a gate change, the human decides.", unified_diff(PROJECT_FILE, current, after))
     if path.endswith(".gd"):
         issues = [issue for text in _new_texts(tool_input) for issue in godot3_issues(text)]
         if issues:
             lines = "; ".join(f"«{token}» → {hint}" for _n, token, hint in issues[:8])
-            return decision("deny", f"Синтаксис Godot 3 в {path}: {lines}. Проект на Godot 4.7, см. docs/godot47.md.")
+            return decision("deny", f"Godot 3 syntax in {path}: {lines}. The project is on Godot 4.7, see docs/godot47.md.")
     return None
 
 
 def check_bash(command: str, cwd: str | None = None) -> dict | None:
     start = Path(os.path.realpath(cwd)) if cwd else ROOT
     if _skips_git_hooks(command):
-        return decision("deny", "Обход git-хуков запрещён: pre-commit гоняет гейт для всех, включая Codex.")
+        return decision("deny", "Bypassing git hooks is forbidden: pre-commit runs the gate for everyone, Codex included.")
     if "hookspath" in command.lower() and not _HOOKS_PATH_OK.search(command):
-        return decision("deny", "Менять core.hooksPath нельзя: так отключается гейт в pre-commit. "
-                                "Разрешено только включить его: git config core.hooksPath tools/githooks.")
+        return decision("deny", "Changing core.hooksPath is forbidden: it switches off the gate in pre-commit. "
+                                "Only turning it on is allowed: git config core.hooksPath tools/githooks.")
     if _RAW_GODOT.search(command) and "tools/godot.py" not in command:
-        return decision("deny", "Godot запускаем только через обвязку (таймаут, очередь, разбор лога): "
-                                "tools/py tools/godot.py run [--window] -- <аргументы>.")
+        return decision("deny", "Godot runs only through the harness (timeout, queue, log parsing): "
+                                "tools/py tools/godot.py run [--window] -- <arguments>.")
     if _APPROVALS_HOOK.search(command):
-        return decision("deny", "Одобрения записывает только хук сообщений человека (UserPromptSubmit): человек "
-                                "отвечает в чате «одобряю N». Посмотреть очередь можно: tools/py tools/approvals.py.")
+        return decision("deny", "Only the hook of the human's messages (UserPromptSubmit) records approvals: the "
+                                "human answers \"approve N\" in the chat. The queue can be viewed: tools/py tools/approvals.py.")
     flags = sorted(set(_ACCEPT.findall(command)))
     if flags:
         what = ", ".join(_ACCEPT_WHAT[f] for f in flags)
         return _human([f"accept:{f}" for f in flags], f"{what} ({' '.join(flags)})",
-                      "Принятие новых эталонов (дайджесты, число тестов, регрессия перфа) — решение человека о "
-                      "балансе. Эталоны только для новых сценариев — tools/py tools/gate.py --accept-new-digests, "
-                      "без вопроса.", command)
+                      "Accepting new baselines (digests, test count, perf regression) is the human's decision on "
+                      "balance. Baselines only for new scenarios — tools/py tools/gate.py --accept-new-digests, no "
+                      "question asked.", command)
     install = _INSTALL.search(command)
     if install and _install_hits_root(install, start):
         if gate_is_red():
-            return _red("harness.py install/new перезаписывает файлы гейта")
-        return _human("install", "установка обвязки (harness.py install)",
-                      "harness.py install перезаписывает файлы гейта из шаблона, дифф заранее неизвестен — решает "
-                      "человек.", command)
+            return _red("harness.py install/new overwrites the gate's files")
+        return _human("install", "installing the harness (harness.py install)",
+                      "harness.py install overwrites the gate's files from the template, its diff is unknown in advance — "
+                      "the human decides.", command)
     writes = write_targets(command, start)
     hooks_only = sorted({target for target, _removes in writes if target in HOOK_ONLY})
     if hooks_only:
-        return decision("deny", f"{', '.join(hooks_only)} пишут только хуки. Отложенное решение человек принимает "
-                                "словами в чате («одобряю N»).")
+        return decision("deny", f"Only the hooks write {', '.join(hooks_only)}. The human takes a waiting decision "
+                                "with words in the chat (\"approve N\").")
     touched = sorted({(p, removes) for target, removes in writes for p in PROTECTED if _hits(target, p)})
     if not touched:
         return None
     names = ", ".join(sorted({p for p, _removes in touched})[:3])
     if gate_is_red():
-        return _red(f"Команда пишет в {names}")
+        return _red(f"The command writes to {names}")
     if any(removes for _p, removes in touched):
-        return _human(command_key(command), f"команда удаляет, переносит или откатывает {names}",
-                      f"Команда удаляет, переносит или откатывает защищённый файл ({names}) — решает человек.",
+        return _human(command_key(command), f"a command removes, moves or restores {names}",
+                      f"The command removes, moves or restores a protected file ({names}) — the human decides.",
                       command)
-    return decision("deny", f"Команда пишет в {names} — это часть гейта, а дифф Bash-записи заранее не виден. Сделай "
-                            "ту же правку через Edit или Write: хук оценит её по диффу — ужесточение пройдёт сразу, "
-                            "остальное посмотрит ревьюер гейта.")
+    return decision("deny", f"The command writes to {names}, part of the gate, and the diff of a Bash write is not "
+                            "visible in advance. Make the same edit with Edit or Write: the hook judges it by its diff — a "
+                            "tightening passes at once, anything else goes to the gate reviewer.")
 
 
 def _skips_git_hooks(command: str) -> bool:

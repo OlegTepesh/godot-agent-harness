@@ -4,17 +4,17 @@ description: Capture deterministic frames of a harness scenario (Movie Maker), b
 disable-model-invocation: true
 ---
 
-# /capture — посмотреть на игру
+# /capture — looking at the game
 
-Основной агент картинку не открывает: её смотрит субагент `visual-reviewer`, а в основной контекст попадает только его ответ.
+The main agent does not open the image: the `visual-reviewer` subagent looks at it, and only its answer reaches the main context.
 
-1. Выбери сценарий, который показывает изменённое (камера ставится в `setup()`). Если такого нет, добавь сценарий в `<godot_dir>/harness/scenarios/` и отметь нужные моменты `mark("label")`.
-2. Запусти: `tools/py tools/capture.py --scenario <имя> --seconds <N>` (флаги сценария — после `--`). Окно появится поверх других на несколько секунд. Другой размер кадра — `--resolution 960x960`.
-   - Если `capture.py` пишет «кадры … одинаковые», а сцена в это время должна двигаться, лист ревьюеру не отдавай: окно не рисовалось. Сними заново.
-3. Составь бриф:
-   - **Что снято:** сценарий, сид, какие кадры отмечены.
-   - **Как должно выглядеть:** конкретно — кто в кадре, какие цвета, анимации, эффекты.
-   - **Чем может притвориться проблема:** какой запасной вариант выдал бы поломку, например «если анимации не загрузились, персонаж будет в T-позе».
-   - **Вопросы ревьюеру:** 2–4 штуки.
-4. Вызови субагента `visual-reviewer` с брифом и путём к `sheet.jpg` из вывода `capture.py`.
-5. Вердикт `ДЕФЕКТ` — чини и снимай снова. `НЕ ВИЖУ` — добавь ракурс или отметку и сними снова. `OK` — сообщи человеку путь к листу: вкус и арт оценивает он.
+1. Pick a scenario that shows what changed (the camera is set in `setup()`). If there is none, add a scenario to `<godot_dir>/harness/scenarios/` and mark the moments you need with `mark("label")`.
+2. Run: `tools/py tools/capture.py --scenario <name> --seconds <N>` (the scenario's flags go after `--`). A window appears on top of the others for a few seconds. Another frame size — `--resolution 960x960`.
+   - If `capture.py` reports "frames … are identical" while the scene should move then, do not give the sheet to the reviewer: the window was not drawn. Capture again.
+3. Write a brief:
+   - **What was captured:** the scenario, the seed, which frames are marked.
+   - **How it should look:** concretely — who is in the frame, which colours, animations, effects.
+   - **What a problem could pass for:** which fallback would give a breakage away, e.g. "if the animations did not load, the character stands in a T-pose".
+   - **Questions to the reviewer:** 2–4 of them.
+4. Call the `visual-reviewer` subagent with the brief and the path to `sheet.jpg` from the output of `capture.py`.
+5. Verdict `DEFECT` — fix and capture again. `CANNOT SEE` — add an angle or a mark and capture again. `OK` — give the human the path to the sheet: taste and art are theirs to judge.

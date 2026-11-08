@@ -7,14 +7,14 @@
     {"file": "renamed_method.gd", "place": "selftest", "stage": "check", "expect": "run\\(\\)"},
     {"file": "untyped_var.gd", "place": "selftest", "stage": "check", "expect": "static type"},
     {"file": "variant_trap.gd", "place": "selftest", "stage": "check", "expect": "instantiate|infer|Variant"},
-    {"file": "broken_ref.tscn", "place": "selftest", "stage": "lint", "expect": "несуществующий файл"},
-    {"file": "global_rng.gd", "place": "{code}/selftest", "stage": "lint", "expect": "глобальный randf"},
+    {"file": "broken_ref.tscn", "place": "selftest", "stage": "lint", "expect": "missing file"},
+    {"file": "global_rng.gd", "place": "{code}/selftest", "stage": "lint", "expect": "global randf"},
     {"file": "failing_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_fails"},
     {"file": "coroutine_failure_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_fails_after_await"},
     {"file": "crashing_test.gd", "place": "tests/selftest", "stage": "test", "expect": "test_crashes"},
-    {"file": "orphan_test.gd", "place": "tests/selftest", "stage": "test", "expect": "висяч"},
+    {"file": "orphan_test.gd", "place": "tests/selftest", "stage": "test", "expect": "orphan node"},
     {"file": "lambda_capture.gd", "place": "selftest", "stage": "check", "expect": "Reassigning lambda capture"},
-    {"file": "unlisted_scenario.gd", "place": "harness/scenarios", "stage": "lint", "expect": "не запускается гейтом"}
+    {"file": "unlisted_scenario.gd", "place": "harness/scenarios", "stage": "lint", "expect": "the gate never runs"}
   ],
   "failing_scenarios": ["selftest_frozen"]
 }

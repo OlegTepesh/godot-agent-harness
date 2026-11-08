@@ -54,7 +54,7 @@ def check(path: Path) -> list[str]:
         result = godot.run(["--check-only", "--script", path_to_res(path)], "check-file", CHECK_TIMEOUT_S)
         problems += [str(i) for i in result.issues]
         if result.verdict in ("timeout", "infra") and not result.issues:
-            problems.append(f"проверка {rel(path)} не завершилась ({result.verdict}), лог: {rel(result.log_path)}")
+            problems.append(f"the check of {rel(path)} did not finish ({result.verdict}), log: {rel(result.log_path)}")
     return problems
 
 
@@ -70,7 +70,7 @@ def main(argv: list[str]) -> int:
     problems = [p for path in paths for p in check(path)]
     if not problems:
         return 0
-    print("Проверка правки нашла проблемы (правка уже записана — исправь):", file=sys.stderr)
+    print("The check of the edit found problems (the edit is already written — fix it):", file=sys.stderr)
     for problem in problems[:30]:
         print(f"  {problem}", file=sys.stderr)
     return 2

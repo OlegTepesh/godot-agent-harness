@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local versions of heavy files (no Git LFS): milestone snapshots named vMAJOR.MINOR_slug.
 
-  tools/py tools/snapshot.py create v0.1_added_face --note "первая версия лица героя"
+  tools/py tools/snapshot.py create v0.1_added_face --note "first version of the hero's face"
   tools/py tools/snapshot.py list
   tools/py tools/snapshot.py restore v0.1_added_face [--to DIR]
 
@@ -70,27 +70,27 @@ def heavy_files() -> list[Path]:
 
 
 def _mb(size: int) -> str:
-    return f"{size / 1_000_000:.1f} МБ"
+    return f"{size / 1_000_000:.1f} MB"
 
 
 def create(name: str, note: str, skip_gate: bool) -> int:
     if not NAME.match(name):
-        print(f"Имя «{name}» не подходит: нужно vMAJOR.MINOR_slug, например v0.1_added_face")
+        print(f"The name \"{name}\" does not fit: vMAJOR.MINOR_slug is needed, e.g. v0.1_added_face")
         return 1
     versions = existing_versions()
     if name in versions:
-        print(f"Версия {name} уже есть")
+        print(f"Version {name} already exists")
         return 1
     if versions and _version_key(name) <= _version_key(versions[-1]):
-        print(f"Номер должен быть больше последнего ({versions[-1]})")
+        print(f"The number must be greater than the last one ({versions[-1]})")
         return 1
     if _git("status", "--porcelain"):
-        print("Есть незакоммиченные изменения — сначала коммит, потом снимок")
+        print("There are uncommitted changes — commit first, then snapshot")
         return 1
     if not skip_gate:
         gate = subprocess.run([sys.executable, str(ROOT / "tools" / "gate.py"), "--full"], cwd=ROOT)
         if gate.returncode != 0:
-            print("Снимок не создан: gate.py --full красный. Версия фиксирует только рабочее состояние.")
+            print("No snapshot: gate.py --full is red. A version records a working state only.")
             return 1
 
     mark_godot_ignored(VERSIONS)
@@ -123,39 +123,39 @@ def create(name: str, note: str, skip_gate: bool) -> int:
         "note": note, "heavy_dirs": list(HEAVY_DIRS), "files": manifest,
         "total_bytes": total_bytes, "new_bytes": new_bytes,
     })
-    print(f"Версия {name}: git-тег на {commit[:8]}, {len(manifest)} тяжёлых файлов, {_mb(total_bytes)}, "
-          f"нового на диске {_mb(new_bytes)}")
+    print(f"Version {name}: git tag on {commit[:8]}, {len(manifest)} heavy files, {_mb(total_bytes)}, "
+          f"new on disk {_mb(new_bytes)}")
     if versions and new_bytes == 0:
-        print("  Тяжёлые файлы не менялись с прошлых версий: это по сути только git-тег.")
+        print("  The heavy files did not change since the earlier versions: this is in effect just a git tag.")
     return 0
 
 
 def list_versions() -> int:
     versions = existing_versions()
     if not versions:
-        print("Версий пока нет. Создать: tools/py tools/snapshot.py create v0.1_slug --note \"...\"")
+        print("No versions yet. Create one: tools/py tools/snapshot.py create v0.1_slug --note \"...\"")
         return 0
     for name in versions:
         m = read_json(VERSIONS / name / "manifest.json", {})
         print(f"{name:<28} {m.get('created', '?'):<20} {m.get('git_commit', '')[:8]}  "
-              f"файлов {len(m.get('files', {})):>5}  новое {_mb(m.get('new_bytes', 0)):>9}  {m.get('note', '')}")
+              f"files {len(m.get('files', {})):>5}  new {_mb(m.get('new_bytes', 0)):>9}  {m.get('note', '')}")
     store = sum(p.stat().st_size for p in STORE.rglob("*") if p.is_file()) if STORE.exists() else 0
-    print(f"Хранилище (уникальное содержимое всех версий): {_mb(store)}")
+    print(f"Store (the unique content of all versions): {_mb(store)}")
     return 0
 
 
 def restore(name: str, to: str | None) -> int:
     source = VERSIONS / name / "files"
     if not source.exists():
-        print(f"Нет версии {name}")
+        print(f"No version {name}")
         return 1
     dest = Path(to) if to else VERSIONS / "_restore" / name
     shutil.copytree(source, dest, dirs_exist_ok=True)
     for path in dest.rglob("*"):
         if path.is_file():
             path.chmod(0o644)  # store objects are read-only; restored copies are for editing
-    print(f"Тяжёлые файлы {name} скопированы в {dest}")
-    print(f"Код этой версии: git checkout {name} (или git worktree add ../vg-{name} {name})")
+    print(f"The heavy files of {name} copied to {dest}")
+    print(f"The code of this version: git checkout {name} (or git worktree add ../vg-{name} {name})")
     return 0
 
 

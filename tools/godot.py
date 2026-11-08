@@ -66,14 +66,14 @@ class RunResult:
         return self.verdict == "ok"
 
     def summary(self, limit: int = SUMMARY_LINES) -> str:
-        lines = [f"[{self.kind}] {self.verdict.upper()} за {self.duration_s:.1f} с — лог: {_rel(self.log_path)}"]
+        lines = [f"[{self.kind}] {self.verdict.upper()} in {self.duration_s:.1f} s — log: {_rel(self.log_path)}"]
         lines += [f"  {note}" for note in self.notes]
         if self.marker_missing:
-            lines.append(f"  нет строки-маркера «{self.marker_missing}»: процесс упал или завис")
+            lines.append(f"  no marker line \"{self.marker_missing}\": the process crashed or hung")
         for issue in self.issues[:limit]:
             lines.append(f"  {issue}")
         if len(self.issues) > limit:
-            lines.append(f"  … и ещё {len(self.issues) - limit}, полный список в логе")
+            lines.append(f"  … and {len(self.issues) - limit} more, the full list is in the log")
         return "\n".join(lines)
 
 
@@ -154,9 +154,9 @@ class _Lock:
                 return self
             except BlockingIOError:
                 if time.monotonic() > deadline:
-                    raise TimeoutError("другой запуск Godot держит очередь слишком долго")
+                    raise TimeoutError("another Godot run holds the queue for too long")
                 if not announced:
-                    print("  жду, пока закончится другой запуск Godot…", file=sys.stderr)
+                    print("  waiting for another Godot run to finish…", file=sys.stderr)
                     announced = True
                 time.sleep(0.5)
 
@@ -196,7 +196,7 @@ def run(
     log_path = _new_log_path(kind)
     if not Path(GODOT_BIN).exists():
         log_path.write_text(f"Godot not found: {GODOT_BIN}\n", encoding="utf-8")
-        return RunResult(kind, "infra", None, [Issue("error", f"нет бинарника Godot: {GODOT_BIN}")], log_path, 0.0, "")
+        return RunResult(kind, "infra", None, [Issue("error", f"no Godot binary: {GODOT_BIN}")], log_path, 0.0, "")
 
     started = time.monotonic()
     try:
@@ -212,7 +212,7 @@ def run(
     missing = marker if marker and marker not in output else ""
     if timed_out:
         verdict = "timeout"
-        issues.insert(0, Issue("error", f"таймаут {timeout:.0f} с: процесс убит"))
+        issues.insert(0, Issue("error", f"timeout of {timeout:.0f} s: the process was killed"))
     elif issues or missing:
         verdict = "fail"
     else:

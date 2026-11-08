@@ -4,38 +4,38 @@ description: Interview the human about a new game feature and write docs/specs/<
 disable-model-invocation: true
 ---
 
-# /feature — спецификация фичи до кода
+# /feature — a feature spec before the code
 
-Цель: вопросы задаёт агент, а не человек. Результат — файл `docs/specs/<slug>.md`, по которому фичу реализуют в новой сессии. Код в этой сессии не пишется.
+Goal: the agent asks the questions, not the human. The result is the file `docs/specs/<slug>.md`, from which the feature is implemented in a new session. No code is written in this session.
 
-1. Прочитай документы концепции проекта (ссылки в начале `AGENTS.md`), `docs/decisions.md` и существующие спеки в `docs/specs/`, если они относятся к фиче.
-2. Задай человеку вопросы через AskUserQuestion, по 2–4 за раз, только то, что меняет реализацию: правила и числа, граничные случаи, что видит игрок, взаимодействие с другими системами, что точно не входит. Предлагай варианты с рекомендацией.
-3. Запиши спеку по шаблону:
+1. Read the project's concept documents (linked at the top of `AGENTS.md`), `docs/decisions.md` and the existing specs in `docs/specs/` that concern the feature.
+2. Ask the human with AskUserQuestion, 2–4 questions at a time, only what changes the implementation: rules and numbers, edge cases, what the player sees, interaction with other systems, what is definitely out. Offer options with a recommendation.
+3. Write the spec from this template:
 
 ```markdown
-# <Фича>
-Статус: черновик | утверждено. Дата.
+# <Feature>
+Status: draft | approved. Date.
 
-## Что и зачем
-<2–4 предложения>
+## What and why
+<2–4 sentences>
 
-## Правила
-- <точные правила с числами; что настраивается данными>
+## Rules
+- <exact rules with numbers; what data tunes>
 
-## Не входит
-- <что сознательно не делаем сейчас>
+## Out of scope
+- <what we deliberately do not do now>
 
-## Критерии приёмки
-- [ ] <наблюдаемое поведение, которое можно проверить>
+## Acceptance criteria
+- [ ] <observable behaviour that can be checked>
 
-## Проверки
-- Тесты GdUnit4 (<godot_dir>/tests/unit/…): <какие правила, какие граничные случаи>
-- Сценарий харнесса (<godot_dir>/harness/scenarios/<имя>.gd): <что строит, какие expect() доказывают, что система работала>
-- Нужен ли /perf-check (трогает нагрузку или рендер?) и /capture (видимое?)
+## Checks
+- GdUnit4 tests (<godot_dir>/tests/unit/…): <which rules, which edge cases>
+- Harness scenario (<godot_dir>/harness/scenarios/<name>.gd): <what it builds, which expect() prove the system worked>; it goes into tools/scenarios.json
+- Whether /perf-check is needed (does it touch load or rendering?) and /capture (is it visible?)
 
-## Затронутые файлы и системы
-- <ожидаемый список>
+## Files and systems touched
+- <the expected list>
 ```
 
-4. Покажи спеку человеку и поправь её. После «ок» поставь статус «утверждено» и закоммить (`docs: spec <slug>`).
-5. Скажи человеку: реализация — в новой сессии (`/clear`), начать с «реализуй docs/specs/<slug>.md».
+4. Show the spec to the human and revise it. After their "ok", set the status to "approved" and commit (`docs: spec <slug>`).
+5. Tell the human: the implementation goes in a new session (`/clear`), starting with "implement docs/specs/<slug>.md".
