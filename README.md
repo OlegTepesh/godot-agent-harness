@@ -1,10 +1,10 @@
-# godot-harness
+# godot-agent-harness
 
 **English** | [Русский](README.ru.md)
 
-**Make an AI agent ship working Godot code — not just say "done".**
+**An agent harness for Godot: the AI agent can't say "done" on broken code — and can't weaken the checks.**
 
-An agent harness for games built with **Godot 4.7 and strict GDScript**, where an AI agent (Claude Code, Codex) writes almost all of the code and the human owns the idea, the taste and the acceptance.
+Built for **Godot 4.7 and strict GDScript** projects where an AI agent (Claude Code, Codex) writes almost all of the code and the human owns the idea, the taste and the acceptance.
 
 ## The problem
 
@@ -15,7 +15,7 @@ Give an agent a Godot project and it will:
 - drown its context in screenshots and scene trees when it works through an MCP;
 - quietly break behaviour that no test pins down.
 
-godot-harness closes each of these with a mechanism, not with a polite line in a prompt.
+godot-agent-harness closes each of these with a mechanism, not with a polite line in a prompt.
 
 ## What you get
 
@@ -57,7 +57,7 @@ Diffs and reasons: artifacts/gate/pending.md. Answer "+ 1" (approve), "- 1" (rej
 
 ## Compared to developing through Godot-MCP
 
-| | Through Godot-MCP | godot-harness |
+| | Through Godot-MCP | godot-agent-harness |
 |---|---|---|
 | Forces the work to completion | No: the agent can still say "done" on broken code | Yes: the turn does not end while the gate is red |
 | Strict GDScript | gda headless, godot-mcp-runtime and haxqer do not compile | Written in the same strict GDScript, checked by the same gate |

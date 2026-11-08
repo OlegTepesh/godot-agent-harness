@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""godot-harness installer: new projects and integration into existing ones.
+"""godot-agent-harness installer: new projects and integration into existing ones.
 
   python3 harness.py new <dir> --name "My Game" [--godot-dir game] [--no-venv] [--no-setup]
   python3 harness.py install <repo> [--godot-dir game] [--no-venv] [--no-setup]
@@ -7,10 +7,10 @@
 new      Copy the template into an empty folder, set the project name, run setup and make the
          first commit.
 install  Add the harness to an existing repository, or upgrade it (run again after updating
-         godot-harness). Harness-owned files are overwritten; project-owned files are created only
+         godot-agent-harness). Harness-owned files are overwritten; project-owned files are created only
          when missing; AGENTS.md, CLAUDE.md, docs/godot47.md, .gitignore and .claude/settings.json are
          merged (the harness section between <!-- godot-harness:start/end --> markers is replaced, the
-         project's text around it is kept);
+         project's text around it is kept; the markers keep the harness's former name on purpose);
          project.godot is patched by tools/harness_setup.py. Nothing is committed.
 """
 from __future__ import annotations
@@ -130,7 +130,7 @@ def template_history_lines(path: str) -> set[str]:
 
 def merge_reference(dest: Path, template_text: str) -> str:
     """docs/godot47.md: the harness section between the markers is replaced, the project section below it
-    is kept. Up to godot-harness 1.3.0 the file had no markers and was overwritten whole, so a project's
+    is kept. Up to version 1.3.0 the file had no markers and was overwritten whole, so a project's
     additions sit among the harness lines: every non-empty line that no template version ever had moves
     to the project section. Nothing the project found is lost."""
     if not dest.exists():
@@ -258,7 +258,7 @@ def cmd_new(args: argparse.Namespace) -> int:
     agents = target / "AGENTS.md"
     agents.write_text(agents.read_text(encoding="utf-8").replace("<Game title>", args.name), encoding="utf-8")
     (target / "README.md").write_text(
-        f"# {args.name}\n\nA Godot 4.7 game with the godot-harness agent harness: rules — `AGENTS.md`, "
+        f"# {args.name}\n\nA Godot 4.7 game with the godot-agent-harness: rules — `AGENTS.md`, "
         "workflow — `docs/flow.md`, how the harness works — `docs/harness.md`.\n", encoding="utf-8")
     print(f"Project created: {target}")
     if args.no_setup:

@@ -1,4 +1,4 @@
-# godot-harness: how the harness works
+# godot-agent-harness: how the harness works
 
 An agent harness for games built with Godot 4.7 and strict GDScript. It is meant for projects where an AI agent (Claude Code, sometimes Codex) writes almost all of the code, and the human is responsible for the idea, the taste and the acceptance.
 
@@ -23,7 +23,7 @@ Why no MCP — in [why-not-mcp.md](why-not-mcp.md). The agent's workflow — in 
 ```
 <repo>/
 ├── harness.json            # project settings: godot_dir, godot_bin, game_code_dir, rng_owner, heavy_dirs, max_commit_mb, load_scenario, gate_reviewer, human_decisions
-├── AGENTS.md               # rules for Claude and Codex; the harness section between the godot-harness markers
+├── AGENTS.md               # rules for Claude and Codex; the harness section between the godot-harness markers (they keep the former name)
 ├── CLAUDE.md               # @AGENTS.md + @docs/flow.md + a section for Claude only
 ├── .claude/
 │   ├── settings.json       # PreToolUse/PostToolUse/UserPromptSubmit/Stop hooks, permissions, subagent cache
@@ -231,7 +231,7 @@ Scenarios included:
 A new project:
 
 ```bash
-python3 /path/to/godot-harness/harness.py new ~/Projects/my-game --name "My Game"
+python3 /path/to/godot-agent-harness/harness.py new ~/Projects/my-game --name "My Game"
 ```
 
 The script copies the template, sets the name, creates the venv, git and the pre-commit, runs the self-test and the fast gate and makes the first commit.
@@ -239,7 +239,7 @@ The script copies the template, sets the name, creates the venv, git and the pre
 An existing project (or upgrading the harness):
 
 ```bash
-python3 /path/to/godot-harness/harness.py install ~/Projects/old-game --godot-dir game   # or --godot-dir . if project.godot is at the root
+python3 /path/to/godot-agent-harness/harness.py install ~/Projects/old-game --godot-dir game   # or --godot-dir . if project.godot is at the root
 ```
 
 How `install` treats the files:
@@ -248,7 +248,7 @@ How `install` treats the files:
 |---|---|
 | Harness files | overwritten |
 | Project files (`scenarios.json`, thresholds, `decisions.md`, GdUnit4, `Rng`) | created only when missing |
-| `AGENTS.md` and `CLAUDE.md` | the section between the `<!-- godot-harness:start/end -->` markers is replaced or added |
+| `AGENTS.md` and `CLAUDE.md` | the section between the `<!-- godot-harness:start/end -->` markers is replaced or added. The markers keep the harness's former name, godot-harness, so projects installed before the rename upgrade as usual |
 | `docs/godot47.md` | the section between the markers is replaced, the project's pitfalls below it stay. In a file without markers (harness before 1.3.1) the lines no template version ever had move to the project's pitfalls — the installer says how many |
 | `.claude/settings.json` | hooks and permissions are added to the existing ones |
 | `project.godot` | the setup adds the autoload, the strict warnings (never lowering them) and the GdUnit4 plugin |
@@ -276,7 +276,7 @@ Re-checking the installation: `python3 tools/harness_setup.py` (it can run any n
 | Perf tolerances | `tools/perf_thresholds.json` |
 | Harmless log lines | `tools/log_allowlist.txt` (each with a reason) |
 | A new linter rule | `tools/lint_resources.py` + a fixture in `tools/gate_fixtures/` (a rule without a fixture does not count as checked) |
-| Godot pitfalls | the project's section at the end of `docs/godot47.md`, below the markers (`install` does not touch it). A pitfall of Godot itself — also into the godot-harness template |
+| Godot pitfalls | the project's section at the end of `docs/godot47.md`, below the markers (`install` does not touch it). A pitfall of Godot itself — also into the godot-agent-harness template |
 
 All these files except `docs/godot47.md` are protected. An edit that only tightens the gate is passed by the hook itself; only the human edits `harness.json`; the rest is decided by the gate reviewer or the human ("Gate reviewer" section).
 
@@ -286,4 +286,4 @@ All these files except `docs/godot47.md` are protected. An edit that only tighte
 - Pixel comparison against reference screenshots: for stylized graphics, particles and crowds it is brittle.
 - Parallel writers and "studios" of agents.
 
-The reasons are in [why-not-mcp.md](why-not-mcp.md) and in `docs/decisions.md` (the "Inherited from godot-harness" section).
+The reasons are in [why-not-mcp.md](why-not-mcp.md) and in `docs/decisions.md` (the section of decisions inherited from the harness).

@@ -1,6 +1,6 @@
 # The harness versus developing through Godot-MCP
 
-Why godot-harness makes the agent check the game with its own harness and gate rather than through Godot-MCP. How the harness works is in [harness.md](harness.md), the workflow in [flow.md](flow.md).
+Why godot-agent-harness makes the agent check the game with its own harness and gate rather than through Godot-MCP. How the harness works is in [harness.md](harness.md), the workflow in [flow.md](flow.md).
 
 ## What is in the harness
 
@@ -50,7 +50,7 @@ Why godot-harness makes the agent check the game with its own harness and gate r
 
 ## Why this beats developing through Godot-MCP
 
-| | Through Godot-MCP | godot-harness |
+| | Through Godot-MCP | godot-agent-harness |
 |---|---|---|
 | Does it force the work to completion | No: MCP gives access to the engine, but the agent can still say "done" on broken code | Yes: the turn does not end while the gate is red, and the agent cannot weaken the gate |
 | Strict GDScript | The tools tried break: gda headless, godot-mcp-runtime and haxqer do not compile | Written in the same strict GDScript and checked by the same gate |

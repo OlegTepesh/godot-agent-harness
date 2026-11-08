@@ -1,7 +1,7 @@
 <!-- godot-harness:start — `harness.py install` updates this section; write the project's pitfalls in the project section below the markers -->
 # Godot 4.7 for the agent: reference and pitfalls
 
-Read it before an unfamiliar API. It holds only what the model gets wrong or what was verified in practice (Godot 4.7.1, macOS). A pitfall that had to be worked around twice goes into the project section at the end of the file: `harness.py install` does not touch it. A pitfall of Godot itself, not of the project, goes into the godot-harness template too, so other projects get it.
+Read it before an unfamiliar API. It holds only what the model gets wrong or what was verified in practice (Godot 4.7.1, macOS). A pitfall that had to be worked around twice goes into the project section at the end of the file: `harness.py install` does not touch it. A pitfall of Godot itself, not of the project, goes into the godot-agent-harness template too, so other projects get it.
 
 ## Godot 3 → Godot 4
 

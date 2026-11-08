@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set up (or re-check) godot-harness in this repository. Safe to run again.
+"""Set up (or re-check) godot-agent-harness in this repository. Safe to run again.
 
   python3 tools/harness_setup.py [--no-venv] [--commit] [--name "Game"]
 
@@ -189,7 +189,7 @@ def main() -> int:
     args = parser.parse_args()
 
     sys.stdout.reconfigure(line_buffering=True)
-    print(f"godot-harness: setting up {ROOT}")
+    print(f"godot-agent-harness: setting up {ROOT}")
     if not check_godot():
         return 3
     if not args.no_venv:
@@ -212,7 +212,7 @@ def main() -> int:
 
     if args.commit and self_test == 0 and fast == 0:
         git("add", "-A")
-        commit = git("commit", "-q", "-m", "chore: add the godot-harness", check=False)
+        commit = git("commit", "-q", "-m", "chore: add godot-agent-harness", check=False)
         say("✓" if commit.returncode == 0 else "!", "committed" if commit.returncode == 0 else commit.stdout + commit.stderr)
 
     print("\nNext:")

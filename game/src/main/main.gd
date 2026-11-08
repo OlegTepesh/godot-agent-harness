@@ -1,5 +1,5 @@
 extends Node3D
-## Entry scene placeholder from godot-harness: shows the project name over an empty world.
+## Entry scene placeholder from godot-agent-harness: shows the project name over an empty world.
 ## Replace with the real entry scene; keep application/run/main_scene pointing at it.
 
 
