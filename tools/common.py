@@ -30,8 +30,12 @@ _DEFAULTS: dict[str, Any] = {
     "max_commit_mb": 5,
     "load_scenario": "perf_probe",
     # Who judges a protected-file edit that does not only tighten the gate: "codex" (the gate reviewer,
-    # tools/gate_reviewer.py) or "off" (the human). Without Codex the human is asked anyway.
+    # tools/gate_reviewer.py, with Claude as the spare), "claude" (Claude, spare Codex) or "off" (the human).
+    # With neither installed the human decides anyway.
     "gate_reviewer": "off",
+    # How the human decides: "defer" — the action is denied and queued, the work goes on, the human answers in
+    # the chat at the end of the turn (tools/approvals.py); "ask" — a modal question right away.
+    "human_decisions": "defer",
 }
 
 
@@ -83,6 +87,7 @@ PROTECTED = (
     "tools/gate_reviewer.py",
     "tools/gate_reviewer.md",
     "tools/gate_reviewer_fixtures.json",
+    "tools/approvals.py",
     "tools/scenarios.json",
     "tools/perf_thresholds.json",
     "tools/log_allowlist.txt",
@@ -106,6 +111,7 @@ HUMAN_ONLY = (
     "tools/gate_reviewer.py",
     "tools/gate_reviewer.md",
     "tools/gate_reviewer_fixtures.json",
+    "tools/approvals.py",
     "tools/baselines/",
     ".claude/settings.json",
     "docs/gate-changes.md",

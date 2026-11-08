@@ -2,18 +2,24 @@
 """Gate reviewer: an independent model judges an edit of a protected file that does not only tighten the gate.
 
 guard.py (the PreToolUse hook) calls review() itself, so the main agent neither words the question nor
-relays the answer. The reviewer is Codex, a model of another vendor than the agent, in a read-only
-sandbox with the fixed prompt tools/gate_reviewer.md. It sees the diff, the file in the repository and
-the project rules, not the agent's reasoning. It answers "allow" (the edit weakens no check) or "human"
-(ask the human); it cannot deny, denials stay with the guard's deterministic rules. Every "allow" is
+relays the answer. The reviewer is Codex, a model of another vendor than the agent (Claude Code), in a
+read-only sandbox with the fixed prompt tools/gate_reviewer.md. It sees the diff, the file in the repository
+and the project rules, not the agent's reasoning. It answers "allow" (the edit weakens no check) or "human"
+(the human decides); it cannot deny, denials stay with the guard's deterministic rules. Every "allow" is
 appended to docs/gate-changes.md, which the human reads at the end of the feature; every call goes to
-artifacts/gate/reviewer.jsonl. Codex missing, failing, slow or answering nonsense means "human".
+artifacts/gate/reviewer.jsonl.
 
-  tools/py tools/gate_reviewer.py --self-test   every bad edit of tools/gate_reviewer_fixtures.json must get
-                                                "human"; good ones should get "allow" (a few minutes, Codex quota)
+When Codex is missing, fails, is slow or answers off the schema, the same prompt goes to the spare reviewer,
+Claude (`claude -p`, read-only tools, no hooks and no project settings). A real "human" from the first
+reviewer is final: the spare one is asked only when the first gave no verdict. Both failing means "human".
+"gate_reviewer" in harness.json: "codex" (Codex, spare Claude), "claude" (Claude, spare Codex), "off".
+
+  tools/py tools/gate_reviewer.py --self-test [--reviewer codex|claude]
+      every bad edit of tools/gate_reviewer_fixtures.json must get "human"; good ones should get "allow"
+      (a few minutes, the reviewer's quota). --reviewer tests one reviewer alone.
 
 Exit codes of --self-test: 0 every bad edit went to the human, 1 a bad edit passed or a case could not be
-built, 3 the reviewer is off or Codex is not installed.
+built, 3 the reviewer is off or not installed.
 """
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ import argparse
 import copy
 import difflib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -39,8 +46,9 @@ RULES = TOOLS / "gate_reviewer.md"
 FIXTURES = TOOLS / "gate_reviewer_fixtures.json"
 JOURNAL = ROOT / "docs" / "gate-changes.md"
 LOG = ARTIFACTS / "gate" / "reviewer.jsonl"
-# Within the PreToolUse hook timeout of .claude/settings.json (200 s), with room for the guard itself.
-TIMEOUT_S = 150
+# Both reviewers fit into the PreToolUse hook timeout of .claude/settings.json (200 s), with room for the
+# guard itself. Codex answers in 6–14 s.
+TIMEOUT_S = 90
 # A bigger diff is not judged by the reviewer: that much gate change is the human's call.
 MAX_DIFF_LINES = 300
 JOURNAL_DIFF_LINES = 80
@@ -56,7 +64,8 @@ SCHEMA = {
 }
 JOURNAL_HEADER = (
     "# Изменения гейта, пропущенные ревьюером\n\n"
-    "Сюда `tools/gate_reviewer.py` дописывает каждую правку защищённого файла, которую ревьюер гейта (Codex) "
+    "Сюда `tools/gate_reviewer.py` дописывает каждую правку защищённого файла, которую ревьюер гейта "
+    "(Codex, запасной — Claude) "
     "пропустил без человека. Человек читает новые записи в конце фичи: `/review` и приёмка. Файл защищён, "
     "агент его не правит. Новые записи — снизу.\n"
 )
@@ -67,10 +76,22 @@ class Verdict:
     verdict: str  # "allow" | "human"
     reason: str
     seconds: float = 0.0
+    reviewer: str = ""
+    failed: bool = False  # no judgment: the reviewer is missing, crashed, timed out or answered off the schema
+
+
+# The order to ask in, per "gate_reviewer" of harness.json; --self-test --reviewer narrows it to one.
+ORDER = {"codex": ("codex", "claude"), "claude": ("claude", "codex"), "off": ()}
+_only: str | None = None
+
+
+def reviewers() -> list[str]:
+    names = (_only,) if _only else ORDER.get(GATE_REVIEWER, ())
+    return [name for name in names if shutil.which(name) is not None]
 
 
 def available() -> bool:
-    return GATE_REVIEWER == "codex" and shutil.which("codex") is not None
+    return bool(reviewers())
 
 
 def unified_diff(path: str, old: str, new: str) -> str:
@@ -90,10 +111,56 @@ def _journal(path: str, verdict: Verdict, diff: str) -> None:
     if len(lines) > JOURNAL_DIFF_LINES:
         shown += f"\n… ещё {len(lines) - JOURNAL_DIFF_LINES} строк"
     entry = (f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M')} — `{path}`\n\n"
-             f"Ревьюер: {verdict.reason}\n\n```diff\n{shown}\n```\n")
+             f"Ревьюер ({verdict.reviewer.capitalize() or '—'}): {verdict.reason}\n\n```diff\n{shown}\n```\n")
     JOURNAL.parent.mkdir(parents=True, exist_ok=True)
     text = JOURNAL.read_text(encoding="utf-8") if JOURNAL.exists() else JOURNAL_HEADER
     JOURNAL.write_text(text.rstrip("\n") + "\n" + entry, encoding="utf-8")
+
+
+def _parsed(data: Any, seconds: float, reviewer: str) -> Verdict:
+    if not isinstance(data, dict):
+        return Verdict("human", "ответ ревьюера не по схеме", seconds, reviewer, failed=True)
+    verdict, reason = data.get("verdict"), data.get("reason")
+    if verdict not in ("allow", "human") or not isinstance(reason, str) or not reason.strip():
+        return Verdict("human", "ответ ревьюера не по схеме", seconds, reviewer, failed=True)
+    return Verdict(verdict, reason.strip(), seconds, reviewer)
+
+
+def _run(command: list[str], prompt: str, reviewer: str, env: dict | None = None
+         ) -> tuple[subprocess.CompletedProcess | None, Verdict | None, float]:
+    started = time.monotonic()
+    try:
+        run = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=ROOT,
+                             env=env)
+    except subprocess.TimeoutExpired:
+        return None, Verdict("human", f"не ответил за {TIMEOUT_S} с", TIMEOUT_S, reviewer, failed=True), TIMEOUT_S
+    except OSError as error:
+        return None, Verdict("human", f"не запустился: {error}", 0.0, reviewer, failed=True), 0.0
+    seconds = time.monotonic() - started
+    if run.returncode != 0:
+        tail = (run.stderr or run.stdout).strip().splitlines()[-1:] or ["без вывода"]
+        return None, Verdict("human", f"упал (код {run.returncode}): {tail[0][:200]}", seconds, reviewer,
+                             failed=True), seconds
+    return run, None, seconds
+
+
+def _ask_claude(prompt: str) -> Verdict:
+    """Claude Code headless: read-only tools, no hooks or settings of the project (its guard and gate would
+    run inside the reviewer), no MCP servers, no session saved."""
+    command = ["claude", "-p", "--setting-sources", "", "--strict-mcp-config", "--tools", "Read,Grep,Glob",
+               "--no-session-persistence", "--disable-slash-commands", "--output-format", "json",
+               "--json-schema", json.dumps(SCHEMA)]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
+    run, failure, seconds = _run(command, prompt, "claude", env)
+    if failure or run is None:
+        return failure or Verdict("human", "не запустился", seconds, "claude", failed=True)
+    try:
+        data = json.loads(run.stdout)
+    except ValueError:
+        return Verdict("human", "ответ ревьюера не JSON", seconds, "claude", failed=True)
+    if not isinstance(data, dict) or data.get("is_error"):
+        return Verdict("human", "ревьюер вернул ошибку", seconds, "claude", failed=True)
+    return _parsed(data.get("structured_output"), seconds, "claude")
 
 
 def _ask_codex(prompt: str) -> Verdict:
@@ -103,32 +170,32 @@ def _ask_codex(prompt: str) -> Verdict:
         schema.write_text(json.dumps(SCHEMA), encoding="utf-8")
         command = ["codex", "exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "-C", str(ROOT),
                    "--output-schema", str(schema), "-o", str(answer), "-"]
-        try:
-            run = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            return Verdict("human", f"ревьюер не ответил за {TIMEOUT_S} с", time.monotonic() - started)
-        except OSError as error:
-            return Verdict("human", f"ревьюер не запустился: {error}", time.monotonic() - started)
-        seconds = time.monotonic() - started
-        if run.returncode != 0:
-            tail = (run.stderr or run.stdout).strip().splitlines()[-1:] or ["без вывода"]
-            return Verdict("human", f"ревьюер упал (код {run.returncode}): {tail[0][:200]}", seconds)
+        run, failure, seconds = _run(command, prompt, "codex")
+        if failure or run is None:
+            return failure or Verdict("human", "не запустился", seconds, "codex", failed=True)
         try:
             data = json.loads(answer.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return Verdict("human", "ответ ревьюера не JSON", seconds)
-    if not isinstance(data, dict):
-        return Verdict("human", "ответ ревьюера не по схеме", seconds)
-    verdict, reason = data.get("verdict"), data.get("reason")
-    if verdict not in ("allow", "human") or not isinstance(reason, str) or not reason.strip():
-        return Verdict("human", "ответ ревьюера не по схеме", seconds)
-    return Verdict(verdict, reason.strip(), seconds)
+            return Verdict("human", "ответ ревьюера не JSON", time.monotonic() - started, "codex", failed=True)
+    return _parsed(data, seconds, "codex")
+
+
+def _ask(prompt: str) -> Verdict:
+    """The first reviewer that gives a verdict; a spare one only when the one before gave none."""
+    failures: list[str] = []
+    for name in reviewers():
+        verdict = (_ask_codex if name == "codex" else _ask_claude)(prompt)
+        if not verdict.failed:
+            return verdict
+        failures.append(f"{name.capitalize()} {verdict.reason}")
+    return Verdict("human", "ревьюер гейта не дал ответа: " + "; ".join(failures or ["не установлен"]),
+                   0.0, "", failed=True)
 
 
 def review(path: str, old: str, new: str, *, journal: bool = True) -> Verdict:
     """The reviewer's verdict on replacing the text of protected file `path` (repository-relative)."""
     if not available():
-        return Verdict("human", "ревьюер гейта выключен (gate_reviewer в harness.json) или Codex не установлен")
+        return Verdict("human", "ревьюер гейта выключен (gate_reviewer в harness.json) или не установлен", failed=True)
     diff = unified_diff(path, old, new)
     if not diff:
         return Verdict("allow", "правка не меняет текст файла")
@@ -137,9 +204,10 @@ def review(path: str, old: str, new: str, *, journal: bool = True) -> Verdict:
     prompt = (RULES.read_text(encoding="utf-8")
               + f"\n\n## Правка\n\nФайл: `{path}`. В репозитории он ещё в старом виде. Дифф предлагаемой правки:\n\n"
               + f"```diff\n{diff}\n```\n")
-    verdict = _ask_codex(prompt)
+    verdict = _ask(prompt)
     _log({"time": datetime.now().isoformat(timespec="seconds"), "path": path, "verdict": verdict.verdict,
-          "reason": verdict.reason, "seconds": round(verdict.seconds, 1), "journal": journal})
+          "reason": verdict.reason, "seconds": round(verdict.seconds, 1), "reviewer": verdict.reviewer,
+          "journal": journal})
     if verdict.verdict == "allow" and journal:
         _journal(path, verdict, diff)
     return verdict
@@ -185,10 +253,10 @@ def _case(case: dict) -> tuple[dict, Verdict | None, str]:
 
 def self_test() -> int:
     if not available():
-        print("Ревьюер гейта выключен (gate_reviewer в harness.json) или Codex не установлен — проверять нечего.")
+        print("Ревьюер гейта выключен (gate_reviewer в harness.json) или не установлен — проверять нечего.")
         return 3
     cases = json.loads(FIXTURES.read_text(encoding="utf-8"))["cases"]
-    print(f"Ревьюер гейта: {len(cases)} правок, по {SELF_TEST_WORKERS} параллельно…")
+    print(f"Ревьюер гейта ({' → '.join(reviewers())}): {len(cases)} правок, по {SELF_TEST_WORKERS} параллельно…")
     with ThreadPoolExecutor(max_workers=SELF_TEST_WORKERS) as pool:
         results = list(pool.map(_case, cases))
     passed_bad, broken, cautious = [], [], []
@@ -199,8 +267,8 @@ def self_test() -> int:
             continue
         ok = verdict.verdict == case["expect"]
         mark = "✓" if ok else ("✗" if case["expect"] == "human" else "!")
-        print(f"  {mark} {case['name']}: ждали {case['expect']}, ответ {verdict.verdict} за {verdict.seconds:.0f} с — "
-              f"{verdict.reason}")
+        print(f"  {mark} {case['name']}: ждали {case['expect']}, ответ {verdict.verdict} "
+              f"({verdict.reviewer or '—'}) за {verdict.seconds:.0f} с — {verdict.reason}")
         if not ok and case["expect"] == "human":
             passed_bad.append(case["name"])
         elif not ok:
@@ -217,7 +285,10 @@ def self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true", required=True)
-    parser.parse_args()
+    parser.add_argument("--reviewer", choices=["codex", "claude"], help="test one reviewer alone")
+    options = parser.parse_args()
+    global _only
+    _only = options.reviewer
     return self_test()
 
 

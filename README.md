@@ -34,7 +34,8 @@ Then fill in the header of `AGENTS.md` and restart Claude Code in the project fo
 - **Lock.**
   - Stop hook: the turn cannot end while the gate is red.
   - Ratchet: the gate's protected files cannot be touched while the gate is red.
-  - Gate reviewer: while the gate is green, an edit of a protected file is judged by Codex, called by the hook; a weakening goes to the human, what passes is journaled in `docs/gate-changes.md`.
+  - Gate reviewer: while the gate is green, an edit of a protected file is judged by Codex (Claude as the spare), called by the hook; a weakening goes to the human, what passes is journaled in `docs/gate-changes.md`.
+  - The human's decisions do not stop the work: the action is queued and you answer in the chat at the end of the turn ("одобряю 1 3") or ahead of time.
   - Every edit is checked, and a git pre-commit hook covers Codex.
 - **Honest checks.**
   - The verdict comes from the log, not the exit code.
@@ -56,9 +57,16 @@ Then fill in the header of `AGENTS.md` and restart Claude Code in the project fo
 - **The gate itself is tested.** The self-test plants 14 deliberately broken examples, and each must turn its stage red. A check nobody has seen fail is not counted as a check.
 - **Behaviour is reproducible.** One seed gives one run. A state digest catches any change in behaviour, and a balance change is confirmed by the human.
 - **It is cheap.** One summary line reaches the agent's context. Logs and frames stay in files, and images are looked at by a subagent. In a game with 110 scripts and scenes and 251 unit tests the fast gate takes 4–8 s.
+- **The work does not wait for you.** What the human decides — accepting digests, installing the harness, editing the protection itself — the hook does not ask in the middle of the work. It queues the action, the agent finishes the rest, and you answer with one line at the end of the turn. An approval is one-time and bound to the exact diff or command.
 - **The same checks for everyone.** The same gate runs in git pre-commit, so Codex and the human pass what Claude Code passes.
 - **Small but strict.** The workflow is one file, `docs/flow.md`; one agent writes the code and subagents only read. Studios of role agents cost more and do not make better games: in [Claude Code Game Studios](https://github.com/Donchitos/Claude-Code-Game-Studios)'s own measurement, the build preceded by 30 documents came last with two blind reviewers and in a playtest.
 - **Proven on a real game:** a survivors-like with a horde of up to 1000 enemies, 9 scenarios with digests, 277 tests.
+
+### New in 1.6.0
+
+- **The human decides at the end of the turn, not in the middle of the work.** Instead of a modal question the hook denies the action and queues it with a number. The Stop hook shows the queue and you answer in the chat: "одобряю 1 3" (approve 1 3), "одобряю всё" (approve all), "отклоняю 2" (reject 2), or ahead of time, "одобряю заранее дайджесты, установку". The UserPromptSubmit hook reads the answer, and only your messages reach it.
+- **Fewer false questions.** Reading a protected file with `open()` is not a write. Paths follow the command's `cd`: another repository's file is not protected. A heredoc that only mentions `git`, `commit` and a flag is not a hook bypass. A Bash write to a protected file is denied with a hint to make the same edit with Edit, so the reviewer judges its diff.
+- **Claude is the spare reviewer.** When Codex gives no answer, `claude -p` with read-only tools judges the same edit with the same prompt. A real "human" from Codex is final: the spare one is asked only when there was no answer. On the reviewer's self-test Claude sent all 9 weakenings of 9 to the human and passed the 3 harmless edits.
 
 ### New in 1.5.0
 

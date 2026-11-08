@@ -36,7 +36,7 @@ HARNESS_OWNED = (
     "tools/common.py", "tools/godot.py", "tools/gate.py", "tools/check_file.py", "tools/guard.py",
     "tools/lint_resources.py", "tools/perf.py", "tools/capture.py", "tools/snapshot.py",
     "tools/precommit.py", "tools/harness_setup.py", "tools/contact_sheet.py", "tools/py", "tools/.gdignore",
-    "tools/gate_reviewer.py", "tools/gate_reviewer.md", "tools/gate_reviewer_fixtures.json",
+    "tools/gate_reviewer.py", "tools/gate_reviewer.md", "tools/gate_reviewer_fixtures.json", "tools/approvals.py",
     "tools/githooks/", "tools/gate_fixtures/",
     "docs/flow.md", "docs/why-not-mcp.md", "docs/harness.md",
     ".claude/agents/explorer.md", ".claude/agents/visual-reviewer.md", ".claude/agents/reviewer.md",

@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import godot
+from approvals import stop_message
 from common import (ARTIFACTS, BASELINES, GAME, GAME_CODE_DIR, HEAVY_DIRS, ROOT, TOOLS, project_files, read_json,
                     rel, write_json)
 from lint_resources import lint_tree
@@ -462,6 +463,9 @@ def _stop_hook(result: GateResult, payload: dict) -> int:
     streak_path = GATE_DIR / "stop_streak.json"
     if result.verdict == "ok":
         streak_path.unlink(missing_ok=True)
+        note = stop_message()  # decisions queued for the human: shown, never blocking
+        if note:
+            print(json.dumps({"systemMessage": note}, ensure_ascii=False))
         return 0
     report = result.report()
     failure_id = hashlib.sha256("\n".join(l for s in result.steps for l in s.lines).encode()).hexdigest()[:12]

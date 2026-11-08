@@ -6,44 +6,65 @@ against Godot 3 API.
   the check). While it is green:
   - an Edit/Write that only tightens the gate passes silently: scenarios.json, perf_thresholds.json,
     gate_fixtures/fixtures.json with additions only, a new file in gate_fixtures/;
-  - the protection itself, the settings and the baselines (common.HUMAN_ONLY) go to the human;
-  - any other edit goes to the gate reviewer (tools/gate_reviewer.py, Codex): its "allow" passes
-    and is journaled in docs/gate-changes.md, its "human" asks the human.
-- Lowering warnings in project.godot: denied while red, the human while green.
+  - the protection itself, the settings and the baselines (common.HUMAN_ONLY) are the human's decision;
+  - any other edit goes to the gate reviewer (tools/gate_reviewer.py, Codex with Claude as the spare): its
+    "allow" passes and is journaled in docs/gate-changes.md, its "human" is the human's decision.
+- Lowering warnings in project.godot: denied while red, the human's decision while green.
 - Godot 3 tokens in new .gd content: denied with the Godot 4 replacement.
-- Bash: no --no-verify / hooksPath changes, no raw Godot binary (use tools/godot.py); writes to
-  protected paths and harness.py install/new are denied while red and go to the human while green
-  (their diff is unknown in advance); baseline/test-count accepts need the human, except
-  --accept-new-digests, which only adds baselines.
+- Bash: no --no-verify / hooksPath changes, no raw Godot binary (use tools/godot.py). A content write to a
+  protected file is denied with "make the same edit with Edit/Write" (then its diff is judged); removing or
+  restoring one, harness.py install of this repository and baseline/test-count accepts (except
+  --accept-new-digests, which only adds baselines) are the human's decision. Paths are resolved against the
+  command's working directory and its `cd`s: another repository's tools/gate.py is not this gate.
+
+The human's decision does not stop the work (harness.json "human_decisions": "defer", the default): the
+action is denied and queued (tools/approvals.py), the agent goes on, and the human answers at the end of the
+turn ("одобряю 2"); the repeated action then finds the human's one-time token and passes. With "ask" the
+human gets the usual modal question instead.
 
 Reads the hook JSON on stdin, answers with permissionDecision JSON on stdout. Silent = allow.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
-from common import PROTECTED, ROOT, gate_is_red, godot3_issues, in_godot, is_human_only, is_protected, rel
+from approvals import HOOK_ONLY, command_key, consume, defer, edit_key
+from common import (CONFIG, PROTECTED, ROOT, gate_is_red, godot3_issues, in_godot, is_human_only, is_protected,
+                    rel)
 
 PROJECT_FILE = in_godot("project.godot")
+HUMAN_DECISIONS: str = CONFIG.get("human_decisions", "defer")
 _WARNING_SETTING = re.compile(r"gdscript/warnings/(\w+)\s*=\s*(\d+)")
 _SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
 _REDIRECT = re.compile(r"\d?>{1,2}\s*['\"]?([^\s'\"&;|]+)")
 _TEE = re.compile(r"\btee\s+(?:-a\s+)?['\"]?([^\s'\"]+)")
+# Shell commands that remove, move or restore a file: their effect is not an edit with a diff.
 _MUTATORS = {"rm", "mv", "truncate", "ln", "chmod", "unlink"}
 _GIT_MUTATORS = {"checkout", "restore", "rm", "reset", "stash", "clean", "mv"}
+# A script in the command writes files (python/perl one-liners and heredocs). Reading — open() without a
+# write mode, read_text, json.load — is not a write.
+_SCRIPT_WRITE = re.compile(
+    r"write_text\(|write_bytes\(|(?<!stdout)(?<!stderr)\.write\(|json\.dump\(|\.unlink\(|\.rename\(|\.rmdir\("
+    r"|os\.(?:remove|replace|rename|unlink)\(|shutil\.(?:copy\w*|move|rmtree)\("
+    r"|open\([^)]*,\s*(?:mode\s*=\s*)?['\"][rbt]*[wax+]")
 _RAW_GODOT = re.compile(r"Godot\.app/Contents/MacOS/Godot|(^|[;&|(]\s*)godot\s")
 # --accept-new-digests is not here: it only adds baselines for scenarios that have none.
 _ACCEPT = re.compile(r"--accept-digests|--accept-test-count|--allow-regression")
+_ACCEPT_WHAT = {"--accept-digests": "принять изменившиеся дайджесты", "--accept-test-count": "принять меньшее число тестов",
+                "--allow-regression": "принять регрессию перфа"}
 # The installer overwrites harness files, protected ones included, from another folder.
-_INSTALL = re.compile(r"\bharness\.py\b[^;&|]*\b(install|new)\b")
+_INSTALL = re.compile(r"\bharness\.py\b[^;&|]*?\b(install|new)\b\s*([^\s;&|]*)")
+# Only the UserPromptSubmit hook, fed by the human's messages, may record approvals.
+_APPROVALS_HOOK = re.compile(r"approvals\.py\b[^;&|]*--hook|handle_prompt\(")
 # Turning the gate on (or reading the setting) is fine; any other hooksPath change switches it off.
 _HOOKS_PATH_OK = re.compile(r"core\.hooksPath\s+['\"]?tools/githooks/?['\"]?(\s|[;&|]|$)|--get\b[^;&|]*core\.hooksPath",
                             re.IGNORECASE)
-# Protected files whose edits are judged by direction: tightening passes, anything else goes to the human.
+# Protected files whose edits are judged by direction: tightening passes, anything else goes further.
 SCENARIOS_FILE = "tools/scenarios.json"
 THRESHOLDS_FILE = "tools/perf_thresholds.json"
 FIXTURES_DIR = "tools/gate_fixtures/"
@@ -60,36 +81,62 @@ def decision(kind: str, reason: str) -> dict:
     }}
 
 
-def _protected_decision(what: str) -> dict:
-    if gate_is_red():
-        return decision("deny", f"{what} — часть гейта, а гейт сейчас красный. Храповик: сначала почини код, "
-                                "а не проверку. Если гейт сломан сам, опиши это человеку.")
-    return decision("ask", f"{what} — часть гейта. Правку подтверждает человек: агент не ослабляет проверки сам.")
+def _red(what: str) -> dict:
+    return decision("deny", f"{what} — часть гейта, а гейт сейчас красный. Храповик: сначала почини код, "
+                            "а не проверку. Если гейт сломан сам, опиши это человеку.")
+
+
+def _approved(summary: str, *keys: str) -> dict | None:
+    numbers = consume(*keys)
+    if numbers is None:
+        return None
+    named = ", ".join(f"#{n}" for n in numbers if n) or "заранее"
+    return decision("allow", f"{summary} — одобрено человеком ({named}).")
+
+
+def _human(key: str | list[str], summary: str, reason: str, detail: str = "") -> dict:
+    """The human's decision: a token of theirs lets the action through once; otherwise it is queued and
+    denied, so the work goes on ("defer"), or the human is asked right away ("ask")."""
+    keys = [key] if isinstance(key, str) else key
+    approved = _approved(summary, *keys)
+    if approved:
+        return approved
+    if HUMAN_DECISIONS == "ask":
+        return decision("ask", reason)
+    number = defer(keys[0] if len(keys) == 1 else "+".join(keys), summary, reason, detail)
+    return decision("deny", f"{reason} Решение отложено до человека: #{number} (artifacts/gate/pending.md). Не жди его "
+                            "и не обходи: делай остальную работу, а в отчёте в конце хода перечисли отложенные решения. "
+                            f"Когда человек ответит «одобряю {number}», повтори это же действие — хук пропустит его.")
 
 
 def _reviewed_decision(tool_name: str, tool_input: dict, path: str) -> dict:
     """A protected-file edit that does not only tighten the gate: red — deny, the protection itself — the
     human, anything else — the gate reviewer, called here, so the agent neither words nor relays it."""
     if gate_is_red():
-        return _protected_decision(f"Файл {path}")
-    if is_human_only(path):
-        return decision("ask", f"Файл {path} — механизм защиты гейта, настройки проекта или эталоны. "
-                               "Его правку подтверждает только человек.")
+        return _red(f"Файл {path}")
     target = ROOT / path
     try:
         current = target.read_text(encoding="utf-8") if target.exists() else ""
     except (OSError, UnicodeDecodeError):
-        return _protected_decision(f"Файл {path}")
+        return _red(f"Файл {path}")
     after = _text_after_edit(tool_name, tool_input, current)
     if after is None:
-        return decision("ask", f"Файл {path} — часть гейта. Правку не удалось однозначно применить для ревьюера "
-                               "гейта, подтверждает человек.")
-    from gate_reviewer import review  # only here: every other tool call stays instant
+        return decision("deny", f"Файл {path} — часть гейта. Правка не применяется однозначно (old_string не найден "
+                                "или встречается не один раз): перечитай файл и повтори правку.")
+    from gate_reviewer import review, unified_diff  # only here: every other tool call stays instant
+    key, summary, diff = edit_key(path, after), f"правка {path}", unified_diff(path, current, after)
+    if is_human_only(path):
+        return _human(key, summary, f"Файл {path} — механизм защиты гейта, настройки проекта или эталоны: "
+                                    "его правку решает только человек.", diff)
+    approved = _approved(summary, key)
+    if approved:
+        return approved
     verdict = review(path, current, after)
     if verdict.verdict == "allow":
-        return decision("allow", f"Файл {path} — часть гейта. Ревьюер гейта (Codex) пропустил правку: {verdict.reason} "
+        who = verdict.reviewer.capitalize() or "ревьюер"
+        return decision("allow", f"Файл {path} — часть гейта. Ревьюер гейта ({who}) пропустил правку: {verdict.reason} "
                                  "Запись — в docs/gate-changes.md.")
-    return decision("ask", f"Файл {path} — часть гейта. Ревьюер гейта отдал правку человеку: {verdict.reason}")
+    return _human(key, summary, f"Файл {path} — часть гейта. Ревьюер гейта отдал правку человеку: {verdict.reason}", diff)
 
 
 def _lowered_warnings(old_text: str, new_text: str) -> list[str]:
@@ -190,18 +237,24 @@ def check_file_edit(tool_name: str, tool_input: dict) -> dict | None:
     if not raw_path:
         return None
     path = rel(raw_path)
+    if path in HOOK_ONLY:
+        return decision("deny", f"{path} пишут только хуки: очередь решений — guard.py, одобрения — хук сообщений "
+                                "человека. Отложенное решение человек принимает словами в чате.")
     if is_protected(path):
         if _only_tightens(tool_name, tool_input, path):
             return None
         return _reviewed_decision(tool_name, tool_input, path)
     if path == PROJECT_FILE:
-        if tool_name == "Write":
-            current = (ROOT / PROJECT_FILE).read_text(encoding="utf-8") if (ROOT / PROJECT_FILE).exists() else ""
-            lowered = _lowered_warnings(current, tool_input.get("content", ""))
-        else:
-            lowered = _lowered_warnings(tool_input.get("old_string", ""), tool_input.get("new_string", ""))
+        current = (ROOT / PROJECT_FILE).read_text(encoding="utf-8") if (ROOT / PROJECT_FILE).exists() else ""
+        after = _text_after_edit(tool_name, tool_input, current)
+        lowered = _lowered_warnings(current, after) if after is not None else []
         if lowered:
-            return _protected_decision(f"Ослабление строгих предупреждений ({', '.join(lowered)})")
+            what = f"Ослабление строгих предупреждений ({', '.join(lowered)})"
+            if gate_is_red():
+                return _red(what)
+            from gate_reviewer import unified_diff
+            return _human(edit_key(PROJECT_FILE, after), f"{what} в {PROJECT_FILE}",
+                          f"{what} — часть гейта, решает человек.", unified_diff(PROJECT_FILE, current, after))
     if path.endswith(".gd"):
         issues = [issue for text in _new_texts(tool_input) for issue in godot3_issues(text)]
         if issues:
@@ -210,8 +263,9 @@ def check_file_edit(tool_name: str, tool_input: dict) -> dict | None:
     return None
 
 
-def check_bash(command: str) -> dict | None:
-    if re.search(r"--no-verify\b|\bgit\b[^;&|]*\bcommit\b[^;&|]*\s-n\b", command):
+def check_bash(command: str, cwd: str | None = None) -> dict | None:
+    start = Path(os.path.realpath(cwd)) if cwd else ROOT
+    if _skips_git_hooks(command):
         return decision("deny", "Обход git-хуков запрещён: pre-commit гоняет гейт для всех, включая Codex.")
     if "hookspath" in command.lower() and not _HOOKS_PATH_OK.search(command):
         return decision("deny", "Менять core.hooksPath нельзя: так отключается гейт в pre-commit. "
@@ -219,45 +273,112 @@ def check_bash(command: str) -> dict | None:
     if _RAW_GODOT.search(command) and "tools/godot.py" not in command:
         return decision("deny", "Godot запускаем только через обвязку (таймаут, очередь, разбор лога): "
                                 "tools/py tools/godot.py run [--window] -- <аргументы>.")
-    if _ACCEPT.search(command):
-        return decision("ask", "Принятие новых эталонов (дайджесты, число тестов, регрессия перфа) подтверждает человек. "
-                               "Эталоны только для новых сценариев — tools/py tools/gate.py --accept-new-digests, без вопроса.")
-    if _INSTALL.search(command):
-        return _protected_decision("harness.py install/new перезаписывает файлы гейта")
-    touched = sorted({p for target in write_targets(command) for p in PROTECTED if _hits(target, p)})
-    if touched:
-        return _protected_decision(f"Команда пишет в {', '.join(touched[:3])}")
-    return None
+    if _APPROVALS_HOOK.search(command):
+        return decision("deny", "Одобрения записывает только хук сообщений человека (UserPromptSubmit): человек "
+                                "отвечает в чате «одобряю N». Посмотреть очередь можно: tools/py tools/approvals.py.")
+    flags = sorted(set(_ACCEPT.findall(command)))
+    if flags:
+        what = ", ".join(_ACCEPT_WHAT[f] for f in flags)
+        return _human([f"accept:{f}" for f in flags], f"{what} ({' '.join(flags)})",
+                      "Принятие новых эталонов (дайджесты, число тестов, регрессия перфа) — решение человека о "
+                      "балансе. Эталоны только для новых сценариев — tools/py tools/gate.py --accept-new-digests, "
+                      "без вопроса.", command)
+    install = _INSTALL.search(command)
+    if install and _install_hits_root(install, start):
+        if gate_is_red():
+            return _red("harness.py install/new перезаписывает файлы гейта")
+        return _human("install", "установка обвязки (harness.py install)",
+                      "harness.py install перезаписывает файлы гейта из шаблона, дифф заранее неизвестен — решает "
+                      "человек.", command)
+    writes = write_targets(command, start)
+    hooks_only = sorted({target for target, _removes in writes if target in HOOK_ONLY})
+    if hooks_only:
+        return decision("deny", f"{', '.join(hooks_only)} пишут только хуки. Отложенное решение человек принимает "
+                                "словами в чате («одобряю N»).")
+    touched = sorted({(p, removes) for target, removes in writes for p in PROTECTED if _hits(target, p)})
+    if not touched:
+        return None
+    names = ", ".join(sorted({p for p, _removes in touched})[:3])
+    if gate_is_red():
+        return _red(f"Команда пишет в {names}")
+    if any(removes for _p, removes in touched):
+        return _human(command_key(command), f"команда удаляет, переносит или откатывает {names}",
+                      f"Команда удаляет, переносит или откатывает защищённый файл ({names}) — решает человек.",
+                      command)
+    return decision("deny", f"Команда пишет в {names} — это часть гейта, а дифф Bash-записи заранее не виден. Сделай "
+                            "ту же правку через Edit или Write: хук оценит её по диффу — ужесточение пройдёт сразу, "
+                            "остальное посмотрит ревьюер гейта.")
+
+
+def _skips_git_hooks(command: str) -> bool:
+    """A git command with --no-verify, or a commit with -n: checked per command, so a heredoc that only
+    mentions git, commit and the flag in its text is not a bypass."""
+    for segment in _SEGMENT_SPLIT.split(command):
+        words = segment.strip().lstrip("(").split()
+        while words and re.fullmatch(r"\w+=\S*", words[0]):  # VAR=value git …
+            words = words[1:]
+        if not words or words[0] != "git":
+            continue
+        if "--no-verify" in words or ("commit" in words and any(re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", w) for w in words)):
+            return True
+    return False
+
+
+def _resolve(token: str, cwd: Path) -> str:
+    """Repository-relative path of a shell word (relative to the command's cwd); outside the repository — absolute."""
+    path = Path(os.path.expanduser(token.strip("'\"")))
+    if not path.is_absolute():
+        path = cwd / path
+    path = Path(os.path.realpath(path))
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _install_hits_root(match: re.Match, cwd: Path) -> bool:
+    """harness.py install/new <repo>: only this repository's gate is ours to guard."""
+    target = match.group(2)
+    return not target or target.startswith("-") or _resolve(target, cwd) in (".", "")
 
 
 def _hits(target: str, protected: str) -> bool:
-    target = rel(target) if target.startswith("/") else target.removeprefix("./")
     if protected.endswith("/"):
         return target.startswith(protected) or target == protected.rstrip("/")
-    return target == protected or target.endswith("/" + protected)
+    return target == protected
 
 
-def write_targets(command: str) -> list[str]:
-    """Paths a shell command may write or delete (heuristic; git pre-commit backs it up)."""
-    targets: list[str] = []
+def write_targets(command: str, cwd: Path = ROOT) -> list[tuple[str, bool]]:
+    """(path, removes) for every path a shell command may write, remove or restore. Paths are resolved against
+    the working directory, following `cd`. Heuristic; git pre-commit backs it up."""
+    targets: list[tuple[str, bool]] = []
+    script_writes = bool(_SCRIPT_WRITE.search(command))
+    watched = tuple(p.rstrip("/") for p in PROTECTED) + HOOK_ONLY
     for segment in _SEGMENT_SPLIT.split(command):
-        targets += [t for t in _REDIRECT.findall(segment) if t != "/dev/null" and not t.startswith("&")]
-        targets += _TEE.findall(segment)
-        words = segment.split()
-        if not words:
+        words = segment.strip().lstrip("(").split()
+        if words and words[0] == "cd":
+            if len(words) > 1 and words[1] != "-":
+                cwd = Path(os.path.realpath(cwd / os.path.expanduser(words[1].strip("'\""))))
             continue
-        head = words[0]
-        args = [w.strip("'\"") for w in words[1:] if not w.startswith("-")]
-        if head in _MUTATORS:
-            targets += args
-        elif head == "cp" and args:
-            targets.append(args[-1])
-        elif head in ("sed", "perl") and any(w.startswith("-i") for w in words[1:]):
-            targets += args
-        elif head == "git" and len(words) > 1 and words[1] in _GIT_MUTATORS:
-            targets += args[1:] or ["."]
-        elif "open(" in segment or "write_text" in segment or "unlink" in segment:
-            targets += [p for p in PROTECTED if p.rstrip("/") in segment]
+        found = [(t, False) for t in _REDIRECT.findall(segment) if t != "/dev/null" and not t.startswith("&")]
+        found += [(t, False) for t in _TEE.findall(segment)]
+        if words:
+            head = words[0]
+            args = [w.strip("'\"") for w in words[1:] if not w.startswith("-")]
+            if head in _MUTATORS:
+                found += [(a, True) for a in args]
+            elif head == "cp" and args:
+                found.append((args[-1], False))
+            elif head in ("sed", "perl") and any(w.startswith("-i") for w in words[1:]):
+                found += [(a, False) for a in args]
+            elif head == "git" and len(words) > 1 and words[1] in _GIT_MUTATORS:
+                found += [(a, True) for a in args[1:] or ["."]]
+        if script_writes:
+            # a script names its files in strings: every watched path the segment mentions, as a whole word
+            for name in watched:
+                found += [(m.group(0), False) for m in re.finditer(r"[\w.~/$-]*" + re.escape(name) + r"[\w./-]*",
+                                                                     segment)]
+        targets += [(_resolve(t, cwd), removes) for t, removes in found]
     return targets
 
 
@@ -267,7 +388,7 @@ def main() -> int:
     tool_name = payload.get("tool_name", "")
     tool_input = payload.get("tool_input", {}) or {}
     if tool_name == "Bash":
-        result = check_bash(tool_input.get("command", ""))
+        result = check_bash(tool_input.get("command", ""), payload.get("cwd"))
     elif tool_name in ("Edit", "Write", "MultiEdit"):
         result = check_file_edit(tool_name, tool_input)
     else:
