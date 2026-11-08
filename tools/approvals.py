@@ -5,18 +5,19 @@ guard.py does not stop the agent with a modal question (harness.json "human_deci
 It denies the action, queues it here with its diff or command, and the agent goes on with the rest of the
 task. The Stop hook shows the human the queue; the human answers in the chat:
 
-  approve 1 3              approve queued decisions #1 and #3 (also: #1, #3 · 1-3 · 1 and 3)
-  approve all              approve every queued decision (approve all except 2)
-  reject 2                 drop #2
+  approve 1 3   + 1 3      approve queued decisions #1 and #3 (also: #1, #3 · 1-3 · 1 and 3 · +1,3)
+  approve all   + all      approve every queued decision (approve all except 2 · + all except 2)
+  reject 2      - 2        drop #2
   approve ahead digests, install
                            grant ahead of time, once each: --accept-digests (digests), --accept-test-count
                            (tests), --allow-regression (regression), harness.py install (install)
 
 Russian works the same way, and the two may mix: «одобряю 1 3», «одобряю всё, кроме 2», «отклоняю 2»,
 «одобряю заранее дайджесты, установку». The verb starts the first line in any form (approve, approved,
-одобряю, одобрить; reject, отклоняю), after an optional "yes"/"да"/"ok"; right after it come the numbers,
-"all"/"всё" or "ahead"/"заранее". Anything else after the verb ends the list, so prose that merely starts with
-the verb approves nothing.
+одобряю, одобрить; reject, отклоняю) or as a sign (+ approves, - or − rejects), after an optional
+"yes"/"да"/"ok"; right after it come the numbers, "all"/"всё" or "ahead"/"заранее". After a word verb anything
+else ends the list, so prose that merely starts with the verb approves nothing. After a sign the line must hold
+nothing but the answer, so a list item ("- 2 врага быстрее", "+1 к урону") is not one.
 
 Only the UserPromptSubmit hook (--hook=prompt) reads those words, and only the human's messages reach it.
 An approval is a one-time token bound to the exact action: the file and its whole text after the edit, or
@@ -56,7 +57,11 @@ _AHEAD = re.compile(r"(?:ahead|upfront|beforehand|in-advance|заранее|на
 _JOINERS = {"и", "and", "&", "+", "also", "ещё", "еще", "номер", "номера", "number", "numbers", "no", "№"}
 _POLITE = {"да", "yes", "ok", "ок", "окей", "okay", "хорошо", "fine", "sure", "давай"}
 _EXCEPT = {"кроме", "except", "but", "besides", "без"}
-_RANGE = re.compile(r"#?(\d+)(?:[-–—](\d+))?$")
+_RANGE = re.compile(r"#?(\d+)(?:[-–—−](\d+))?$")
+# The short verbs: + approves, - (or the minus −) rejects. Dashes – — only join a range ("1 – 3"): a dash opening a
+# line is prose («— одобряю 1»).
+_SIGNS = {"+": "approve", "-": "reject", "−": "reject"}
+_DASHES = {"-", "−", "–", "—"}
 # Commands that can be granted ahead of time: the words of the message → the action key guard.py uses.
 GRANTS = (
     (re.compile(r"\b(?:дайджест|digest)", re.I), "accept:--accept-digests"),
@@ -68,36 +73,65 @@ GRANTS = (
 
 def parse_answer(prompt: str) -> tuple[str, str, set[int], str] | None:
     """(verb "approve"/"reject", mode "ids"/"all"/"ahead", numbers, text after "ahead") of the human's answer,
-    or None when the message is not one."""
+    or None when the message is not one. With "all" the numbers are the exceptions ("all except 2")."""
     first = next((line for line in prompt.splitlines() if line.strip()), "")
     words = re.findall(r"[^\s,;:.!?()]+", re.sub(r"in\s+advance", "in-advance", first, flags=re.I))
-    words = [w for w in words if re.search(r"\w", w)]  # emoji and dashes before the verb are not words
-    while words and words[0].lower() in _POLITE:
+    # emoji and stray marks before the verb are not words; a lone + or - is the short verb
+    words = [w for w in words if re.search(r"\w", w) or w in _SIGNS or w in _DASHES]
+    while words and (words[0].lower() in _POLITE or words[0] in ("–", "—")):
         words = words[1:]
     if not words:
         return None
-    verb = "approve" if _APPROVE.fullmatch(words[0]) else "reject" if _REJECT.fullmatch(words[0]) else ""
+    head, strict = words[0], False
+    if head[0] in _SIGNS:
+        # "+ 1 3", "+1,3", "-2", "+ всё": the short verb. Strict: the line holds nothing but the answer, so a list
+        # item like "- 2 врага быстрее" or "+1 к урону" is not one.
+        verb, strict = _SIGNS[head[0]], True
+        words = [head[0]] + ([head[1:]] if len(head) > 1 else []) + words[1:]
+    else:
+        verb = "approve" if _APPROVE.fullmatch(head) else "reject" if _REJECT.fullmatch(head) else ""
     if not verb:
         return None
+    tokens = [w.strip("#№").lower() for w in words[1:]]
     numbers: set[int] = set()
-    for index, word in enumerate(words[1:], 1):
-        token = word.strip("#№").lower()
+    last: int | None = None
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
         if _EVERYTHING.fullmatch(token):
-            rest = [w.strip("#№").lower() for w in words[index + 1:]]
+            rest = tokens[index + 1:]
             if rest and rest[0] in _EXCEPT:  # "all except 2": everything queued but the numbers named
-                excluded = parse_answer(f"{verb} " + " ".join(rest[1:]))
+                lead = head[0] if strict else verb
+                excluded = parse_answer(f"{lead} " + " ".join(rest[1:]))
+                if strict and excluded is None and rest[1:]:
+                    return None
                 return verb, "all", excluded[2] if excluded else set(), ""
+            if strict and rest:
+                return None
             return verb, "all", set(), ""
         if verb == "approve" and _AHEAD.fullmatch(token) and not numbers:
-            return verb, "ahead", set(), " ".join(words[index + 1:])
+            return verb, "ahead", set(), " ".join(words[index + 2:])
         if token in _JOINERS:
+            index += 1
             continue
-        span = _RANGE.fullmatch(token)
-        if not span:
+        if token in _DASHES and last is not None and index + 1 < len(tokens) and tokens[index + 1].isdigit():
+            numbers.update(_span(last, int(tokens[index + 1])))  # "1 - 3"
+            last, index = int(tokens[index + 1]), index + 2
+            continue
+        match = _RANGE.fullmatch(token)
+        if not match:
+            if strict:
+                return None
             break
-        low, high = int(span.group(1)), int(span.group(2) or span.group(1))
-        numbers.update(range(min(low, high), min(max(low, high), min(low, high) + 50) + 1))
+        low, high = int(match.group(1)), int(match.group(2) or match.group(1))
+        numbers.update(_span(low, high))
+        last, index = high, index + 1
     return (verb, "ids", numbers, "") if numbers else None
+
+
+def _span(low: int, high: int) -> range:
+    low, high = min(low, high), max(low, high)
+    return range(low, min(high, low + 50) + 1)
 
 
 def edit_key(path: str, text_after: str) -> str:
@@ -160,7 +194,8 @@ def consume(*keys: str) -> list[int] | None:
 def _save(data: dict) -> None:
     write_json(PENDING, data)
     parts = ["# Decisions waiting for the human\n",
-             "Answer in the chat: \"approve 1 3\", \"approve all\" or \"reject 2\". The agent repeats what you approve.\n"]
+             "Answer in the chat: \"+ 1 3\" or \"approve 1 3\", \"+ all\", \"- 2\" or \"reject 2\" (Russian works too: "
+             "«одобряю 1 3», «отклоняю 2»). The agent repeats what you approve.\n"]
     for item in data["items"]:
         parts.append(f"\n## #{item['id']} — {item['summary']}\n\n{item['time']}. {item['reason']}\n")
         if item.get("detail"):
@@ -179,8 +214,8 @@ def stop_message() -> str:
     more = f"\n  … and {len(items) - 10} more" if len(items) > 10 else ""
     ids = [str(i["id"]) for i in items]
     return (f"Waiting for your decision ({len(items)}):\n{listed}{more}\n"
-            f"Diffs and reasons: {rel(PENDING_MD)}. Answer \"approve {' '.join(ids[:2])}\", \"approve all\" "
-            f"or \"reject {ids[0]}\".")
+            f"Diffs and reasons: {rel(PENDING_MD)}. Answer \"+ {' '.join(ids[:2])}\" (approve), \"- {ids[0]}\" "
+            f"(reject) or \"+ all\"; words work too, in Russian or English.")
 
 
 def handle_prompt(prompt: str) -> str:

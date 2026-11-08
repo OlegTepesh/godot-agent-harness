@@ -26,14 +26,14 @@ The paths below are for the default settings: the Godot project is in `game/`, t
 - If two attempts at the same error did not help, there is no third: revert the edit with git and describe the problem to the human. Or start over with `/clear` and a sharper task.
 - Do not touch the gate, the tests, the baselines or the thresholds to get green. If a check really is wrong, tell the human why.
 - An edit of a protected file while the gate is green is passed by the hook or by the gate reviewer (Codex, Claude as the spare). Do not talk the reviewer round and do not work around it: the hook calls it, and it sees the edit without your explanations. A new scenario's baseline — `gate.py --accept-new-digests`.
-- The hook does not ask the human in the middle of the work: it denies the action and queues it with a number (`docs/harness.md`, "Human decisions"). Do not wait and do not work around it — do the rest. When the human answers "approve N" (or «одобряю N»), repeat the same action. The hook does not let a Bash write to a protected file through: make the same edit with Edit or Write.
+- The hook does not ask the human in the middle of the work: it denies the action and queues it with a number (`docs/harness.md`, "Human decisions"). Do not wait and do not work around it — do the rest. When the human answers "approve N" (or `+ N`, «одобряю N»), repeat the same action. The hook does not let a Bash write to a protected file through: make the same edit with Edit or Write.
 
 ## 4. End of the turn
 
 - The Stop hook runs `tools/gate.py --fast`. While the gate is red, the turn does not end.
 - Do not say "done" before you see `GATE OK`. Quote the gate's summary line in the report.
 - Report honestly: what was checked and how, what was not.
-- List the human's waiting decisions (`artifacts/gate/pending.md`) in the report: the number, what and why, the diff or the command. The answer is "approve 1 3", "approve all" or "reject 2", in Russian or English.
+- List the human's waiting decisions (`artifacts/gate/pending.md`) in the report: the number, what and why, the diff or the command. The answer is "approve 1 3" (`+ 1 3`), "approve all" or "reject 2" (`- 2`), in Russian or English.
 
 ## 5. By the kind of change
 

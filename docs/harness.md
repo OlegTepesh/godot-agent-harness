@@ -95,7 +95,7 @@ Properties of the gate:
 | Event | Script | What it does |
 |---|---|---|
 | PreToolUse (Edit, Write, Bash) | `guard.py` | Protected files: while the gate is red — `deny` (the ratchet), while green — by the "Gate reviewer" section below. Godot 3 tokens in new `.gd` content — `deny` with the replacement. `--no-verify`, changing `core.hooksPath` and the bare Godot binary are forbidden. A Bash write to a protected file — `deny` with a hint to make the same edit with Edit/Write. Accepting baselines, `harness.py install`, removing or restoring a protected file — the human's decision ("Human decisions" section). Paths follow the command's working directory and its `cd`s: another repository's files are not protected, and `open()` without a write mode is a read |
-| UserPromptSubmit | `approvals.py --hook=prompt` | Reads the human's answer in Russian or English: "approve 1 3", "approve all", "reject 2", "approve ahead …" (and «одобряю 1 3», «одобряю всё», «отклоняю 2», «одобряю заранее …»). Grants one-time approvals |
+| UserPromptSubmit | `approvals.py --hook=prompt` | Reads the human's answer in Russian or English: "approve 1 3" or `+ 1 3`, "approve all", "reject 2" or `- 2`, "approve ahead …" (and «одобряю 1 3», «одобряю всё», «отклоняю 2», «одобряю заранее …»). Grants one-time approvals |
 | PostToolUse (Edit, Write) | `check_file.py` | The linter and `--check-only` of the edited file, about 0.5 s; with a new `class_name`, an import first |
 | Stop | `gate.py --fast --hook=stop` | Does not let the turn end while the gate is red. While it is green, shows the human the queue of waiting decisions, blocking nothing |
 
@@ -136,10 +136,10 @@ A decision that stays with the human does not stop the work (`"human_decisions":
 2. The agent does not wait and does not work around it: it does the rest of the work and lists what waits in its report.
 3. The Stop hook shows the human the queue at the end of the turn. This message blocks nothing.
 4. The human answers in the chat, in Russian or English, the two may mix:
-   - "approve 1 3" / «одобряю 1 3» (also `#1, #3`, `1-3`, `1 and 3`, `1 и 3`), "approve all" / «одобряю всё», "approve all except 2" / «одобряю всё, кроме 2», "reject 2" / «отклоняю 2»;
+   - "approve 1 3" / «одобряю 1 3» / `+ 1 3` (also `#1, #3`, `1-3`, `1 and 3`, `1 и 3`, `+1,3`), "approve all" / «одобряю всё» / `+ all`, "approve all except 2" / «одобряю всё, кроме 2», "reject 2" / «отклоняю 2» / `- 2`;
    - before leaving, ahead of time: "approve ahead digests, install" / «одобряю заранее дайджесты, установку». Digests, the test count, a perf regression and installing the harness can be approved so — once each, for 24 hours. A file edit cannot be approved ahead: its diff is not known yet.
 
-   The verb starts the first line in any form (approve, approved, одобряю, одобрить; reject, отклоняю), after an optional "yes"/«да»/"ok"; right after it come the numbers, "all"/«всё» or "ahead"/«заранее». Anything else after the verb ends the list, so prose that merely starts with the verb («одобряю такой подход, 2 пункта») approves nothing.
+   The verb starts the first line in any form (approve, approved, одобряю, одобрить; reject, отклоняю) or as a sign (`+` approves, `-` or `−` rejects), after an optional "yes"/«да»/"ok"; right after it come the numbers, "all"/«всё» or "ahead"/«заранее». After a word verb anything else ends the list, so prose that merely starts with the verb («одобряю такой подход, 2 пункта») approves nothing. After a sign the line must hold nothing but the answer, so a list item («- 2 врага быстрее», «+1 к урону») is not one; a dash opening a line («— одобряю 1») is prose, not a sign.
 5. The UserPromptSubmit hook reads the answer, and only the human's messages reach it. An approval is a one-time token bound to the action: to the file and its whole text after the edit, or to the kind of command. The agent repeats the action, the hook finds the token and lets the action through once.
 
 - Only the hooks write the queue and the approvals. `guard.py` lets the agent neither edit them nor call the approvals hook. The queue can be viewed: `tools/py tools/approvals.py`.
