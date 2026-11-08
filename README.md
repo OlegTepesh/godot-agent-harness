@@ -131,14 +131,6 @@ Then fill in the header of `AGENTS.md` and restart Claude Code in the project fo
 - **Memory and process.** `AGENTS.md`, `docs/flow.md`, a verified reference of Godot 4.4–4.7 pitfalls, a decision log, the skills `/feature`, `/perf-check`, `/capture`, `/review`, `/version`.
 - **Versions of heavy files without Git LFS.** `vX.Y_slug` snapshots in a deduplicated store, with a git tag.
 
-## New in 1.7
-
-- **The harness speaks English:** script output, hook messages, the reviewer's prompt, skills, agents and docs.
-- **Your answers work in Russian and English** and may mix: any verb form ("approve", "approved", «одобряю», «одобрить»), numbers as `1 3`, `#1, #3`, `1-3`, `1 and 3`, "all except 2" / «всё, кроме 2», "ahead" / «заранее».
-- **`+` and `-` as short verbs:** `+ 1 3`, `+1,3`, `+ all`, `- 2`. After a sign the line must hold only the answer, so a list item like "- 2 enemies faster" approves nothing.
-
-Earlier: the decision queue instead of modal questions and Claude as the spare reviewer (1.6); orphan nodes and scenario coverage in the gate, the lambda pitfall as a parse error (1.5).
-
 ## Honest limits
 
 - Tested on macOS. The Godot queue lock uses `fcntl`: on Windows it needs WSL or a change in `godot.py`. Absolute perf targets are measured on the target hardware; the development machine gives relative numbers only.
