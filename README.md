@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md)
 
-**An agent harness for Godot: the AI agent can't say "done" on broken code — and can't weaken the checks.**
+**An agent harness for Godot: the AI agent plans each feature, proves it in the running game and keeps it fast under load — and can't say "done" on broken code or weaken the checks.**
 
 Built for **Godot 4.7 and strict GDScript** projects where an AI agent (Claude Code, Codex) writes almost all of the code and the human owns the idea, the taste and the acceptance.
 
@@ -13,9 +13,12 @@ Give an agent a Godot project and it will:
 - say "done" on code that does not even parse — Godot exits **0** on parse errors, and `load()` of a broken script does not return `null`;
 - "fix" a red test by weakening the test, the threshold or the check;
 - drown its context in screenshots and scene trees when it works through an MCP;
-- quietly break behaviour that no test pins down.
+- quietly break behaviour that no test pins down;
+- jump into code without asking what the feature should be, and build the wrong thing;
+- never look at the game: a T-pose or the default pink material passes for "done";
+- make the game slower with every feature, unnoticed until there are a thousand enemies on screen.
 
-godot-agent-harness closes each of these with a mechanism, not with a polite line in a prompt.
+godot-agent-harness answers each of these: the lock with mechanisms, not with polite lines in a prompt, and the rest with a workflow built for making games.
 
 ## What you get
 
@@ -24,7 +27,21 @@ godot-agent-harness closes each of these with a mechanism, not with a polite lin
 - 🧷 **A gate that is tested itself.** 14 deliberately broken examples must turn red on every full run. A check nobody has seen fail is not counted as a check.
 - 👀 **Eyes without MCP.** In-game scenarios with `--scenario/--seed`, a JSON of the state, a determinism digest, perf in load steps against this machine's baseline, Movie Maker frames on a contact sheet that a subagent reviews. The agent's context gets one summary line.
 - 🌙 **The work does not wait for you.** What only the human decides — accepting digests, installing the harness, editing the protection — goes into a queue instead of a modal question. The agent finishes the rest; you answer at the end of the turn with `+ 1 3`, "approve all" or «одобряю всё, кроме 2» — Russian or English.
+- 🎮 **A game-dev workflow, not only a lock.** A spec interview before every feature, game rules test-first, scenarios that prove the system worked, perf in load steps, a visual review of frames, a decision log — see below.
 - 🤝 **One gate for everyone.** The same gate runs in git pre-commit, so Codex and the human pass exactly what Claude Code passes.
+
+## How it helps build the game
+
+The lock keeps broken code out. The workflow makes the agent build the right thing, the way a careful game developer would:
+
+1. **Plan the feature before the code.** `/feature` makes the agent interview you, 2–4 questions at a time with a recommendation: the rules and the numbers, the edge cases, what the player sees, what touches other systems, what is out of scope. The answer is `docs/specs/<feature>.md` with acceptance criteria, the tests and a scenario. The code is written in a fresh session from that spec, so nothing is guessed halfway.
+2. **Game rules test-first.** Damage, drops, progression, the economy — any formula starts as a GdUnit4 test that the agent shows red, and only then implements.
+3. **Prove it in the running game.** A whole system — spawning, combat, pickup, screen transitions — gets a harness scenario that must prove it worked: someone was killed, something was picked up, the character moved. "No errors" is not proof. Scenarios can drive the game the way a player does: in the game it was proven on, bots steer with eight WASD directions and a reaction time.
+4. **Balance under control.** The logic runs on a fixed tick and all randomness goes through one seeded `Rng`, so one seed gives one run and its digest. When balance changes, the digest changes, and accepting it is your decision, not the agent's.
+5. **Hold the frame rate as the game grows.** A change that touches load — mass objects, spawning, physics, rendering, shaders — runs `/perf-check`: load in steps (say 300 and 1000 enemies), p95/p99, stalls, time per system, against this machine's baseline. A regression is red before it is merged.
+6. **Look at the game.** A visible change runs `/capture`: deterministic frames on a contact sheet, reviewed by a subagent against a brief that names what a problem could pass for — a T-pose instead of an animation, the default pink material, everything in one point. Taste stays with you.
+7. **Do not repeat mistakes.** A reference of Godot 4.4–4.7 pitfalls verified on a live engine, a decision log with what was rejected and why, and a rule: a mistake fixed twice is turned into a linter or hook rule proposed to you, not a line in a prompt.
+8. **Finish like a team.** At the end of a feature: the full gate, a review of the diff by a model of another vendor, you play the game, the decisions are written down, dead code is deleted. A playable milestone gets a version: a git tag plus a deduplicated snapshot of the heavy art.
 
 ## What the agent sees
 
@@ -110,7 +127,7 @@ Then fill in the header of `AGENTS.md` and restart Claude Code in the project fo
   - Human decisions: a queue and one-time approvals bound to the exact diff or command; the answer comes only from your messages.
   - `guard.py` keeps out Godot 3 syntax, `--no-verify` and running Godot around the harness; `check_file.py` checks every edit in about 0.5 s.
 - **Honest checks.** The verdict from the log, marker lines, zero tests is red, the test count cannot drop, orphan nodes are red, scenario coverage comes from the files, the self-test of 14 broken examples.
-- **The eyes.** Scenarios with seeds and digests, bots, perf against a baseline with an FPS floor, Movie Maker contact sheets for the `visual-reviewer` subagent.
+- **The eyes.** Scenarios with seeds and digests (bots of your game plug into them), perf against a baseline with an FPS floor, Movie Maker contact sheets for the `visual-reviewer` subagent.
 - **Memory and process.** `AGENTS.md`, `docs/flow.md`, a verified reference of Godot 4.4–4.7 pitfalls, a decision log, the skills `/feature`, `/perf-check`, `/capture`, `/review`, `/version`.
 - **Versions of heavy files without Git LFS.** `vX.Y_slug` snapshots in a deduplicated store, with a git tag.
 
