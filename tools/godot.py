@@ -12,7 +12,6 @@ Ad-hoc runs (instead of calling the Godot binary directly):
 from __future__ import annotations
 
 import argparse
-import fcntl
 import os
 import re
 import signal
@@ -22,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import IO, Any
 
 from common import ARTIFACTS, GAME, GODOT_BIN, ROOT, TOOLS
 
@@ -36,6 +36,36 @@ _ISSUE = re.compile(r"^(SCRIPT ERROR|USER SCRIPT ERROR|USER ERROR|ERROR|USER WAR
 _AT = re.compile(r"^\s+at: .*?\(((?:res://)?[^()]+?:\d+)\)\s*$")
 _CRASH = re.compile(r"Program crashed with signal|CrashHandlerException|Segmentation fault|Abort trap")
 _FAILED_SCRIPT = re.compile(r'Failed to load script "(res://[^"]+)" with error "Parse error"')
+WINDOWS = sys.platform == "win32"
+
+# The run queue is an exclusive lock on one file: fcntl.flock on POSIX, msvcrt.locking of its first byte on
+# Windows (not verified on Windows). Both are released by the OS when the process dies.
+if WINDOWS:
+    import msvcrt
+
+    def _try_lock(handle: IO[str]) -> bool:
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+
+    def _unlock(handle: IO[str]) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _try_lock(handle: IO[str]) -> bool:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+    def _unlock(handle: IO[str]) -> None:
+        fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 @dataclass(frozen=True)
@@ -145,25 +175,25 @@ class _Lock:
 
     def __enter__(self) -> "_Lock":
         LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-        self.handle = open(LOCK_FILE, "w")
+        self.handle = open(LOCK_FILE, "a+")  # "a+", not "w": never truncate a file another run holds locked
         deadline = time.monotonic() + self.wait_s
         announced = False
-        while True:
-            try:
-                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except BlockingIOError:
-                if time.monotonic() > deadline:
-                    raise TimeoutError("another Godot run holds the queue for too long")
-                if not announced:
-                    print("  waiting for another Godot run to finish…", file=sys.stderr)
-                    announced = True
-                time.sleep(0.5)
+        while not _try_lock(self.handle):
+            if time.monotonic() > deadline:
+                self.handle.close()
+                raise TimeoutError("another Godot run holds the queue for too long")
+            if not announced:
+                print("  waiting for another Godot run to finish…", file=sys.stderr)
+                announced = True
+            time.sleep(0.5)
+        return self
 
     def __exit__(self, *_exc: object) -> None:
         if self.handle:
-            fcntl.flock(self.handle, fcntl.LOCK_UN)
-            self.handle.close()
+            try:
+                _unlock(self.handle)
+            finally:
+                self.handle.close()
 
 
 def _new_log_path(kind: str) -> Path:
@@ -221,22 +251,62 @@ def run(
 
 
 def _spawn(command: list[str], timeout: float) -> tuple[str, int | None, bool]:
+    # POSIX: Godot gets its own process group, so killpg on a timeout takes whatever it started too. Windows: a new
+    # process group only detaches it from our console; the tree is killed by taskkill /T (_kill_tree).
+    group: dict[str, Any] = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True})
     process = subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
         errors="replace",
-        start_new_session=True,
+        **group,
     )
     try:
         output, _ = process.communicate(timeout=timeout)
         return output, process.returncode, False
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as first:
+        note = _kill_tree(process)
+        if not WINDOWS:
+            output, _ = process.communicate()
+            return output or "", None, True
+        try:  # a survivor still holding the pipe must not hang the gate
+            output, _ = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired as second:
+            output = _partial(second) or _partial(first)
+            note += ("\n[harness] after the kill something still held Godot's output open for 30 s; the output "
+                     "above is partial and a child process may still be running")
+        return (output or "") + note, None, True
+
+
+def _partial(timeout: subprocess.TimeoutExpired) -> str:
+    """What a timed-out communicate() had read, when it says (bytes or text, depending on the platform)."""
+    data = timeout.output
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data or ""
+
+
+def _kill_tree(process: subprocess.Popen) -> str:
+    """Kill Godot and what it started; a note for the log when Windows could not confirm the tree is gone."""
+    if not WINDOWS:
         os.killpg(process.pid, signal.SIGKILL)
-        output, _ = process.communicate()
-        return output or "", None, True
+        return ""
+    # Windows has no process group to signal: taskkill /T kills the tree. If it fails, the children of Godot may
+    # survive (there is no Job Object here); process.kill() reaches the parent only. Not verified on Windows.
+    note = ""
+    try:
+        killed = subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, text=True,
+                                timeout=30)
+        if killed.returncode != 0:
+            note = f"\n[harness] taskkill /T failed ({(killed.stderr or killed.stdout).strip()[:200]}): children may survive"
+    except (OSError, subprocess.SubprocessError) as error:
+        note = f"\n[harness] taskkill /T did not run ({error}): children may survive"
+    process.kill()
+    return note
 
 
 def main() -> int:

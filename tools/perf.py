@@ -5,7 +5,8 @@
   tools/py tools/perf.py --scenario <name>  # another scenario with the same flags
   tools/py tools/perf.py --repeat 3         # median of 3 runs (less noise)
   tools/py tools/perf.py --accept           # store as baseline (refused if it is a regression)
-  tools/py tools/perf.py --accept --allow-regression   # human only (guard.py asks)
+  tools/py tools/perf.py --accept --allow-regression   # human only (guard.py asks); in the prototype mode
+                                                       # it passes and is journaled in docs/gate-changes.md
 
 The dev machine is usually not the target hardware, so verdicts are RELATIVE: worse/better than
 the baseline of this machine, plus a catastrophe floor (tools/perf_thresholds.json). Absolute
@@ -31,7 +32,8 @@ from datetime import datetime
 from pathlib import Path
 
 import godot
-from common import ARTIFACTS, BASELINES, LOAD_SCENARIO, TOOLS, read_json, rel, write_json
+from common import (ARTIFACTS, BASELINES, LOAD_SCENARIO, PROTOTYPE, TOOLS, journal_gate_change, read_json, rel,
+                    write_json)
 
 THRESHOLDS = TOOLS / "perf_thresholds.json"
 DEFAULT_STEPS = "300,600,1000,1500,2000,3000"
@@ -186,7 +188,7 @@ def main() -> int:
     args = parser.parse_args()
 
     limits = read_json(THRESHOLDS, {})
-    load = os.getloadavg()[0]
+    load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0  # Windows has no load average
     if load > (os.cpu_count() or 4) * 0.6:
         print(f"WARNING: the machine is busy (load {load:.1f}) — the measurement will be noisy")
     out_dir = ARTIFACTS / "perf" / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -217,6 +219,13 @@ def main() -> int:
         if regression and not args.allow_regression:
             print("Baseline NOT updated: this is a regression. Only the human may accept worse (--allow-regression).")
             return 1
+        if regression and PROTOTYPE:  # the journal first: an accepted regression is never unaudited
+            try:
+                journal_gate_change(f"`{rel(baseline_file)}` — prototype: a perf regression accepted as the baseline",
+                                    "\n".join(f"- {note}" for note in notes) or "- worse than the previous baseline")
+            except OSError as error:
+                print(f"Baseline NOT updated: the journal docs/gate-changes.md cannot be written ({error}).")
+                return 1
         write_json(baseline_file, {"machine": machine_id(), "scenario": args.scenario, "steps": current,
                                    "time": datetime.now().isoformat(timespec="seconds")})
         print(f"Baseline saved: {rel(baseline_file)}")

@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # /review — a feature review by another model
 
-A review by the same model repeats its own reasoning, so Codex reviews. The review happens before merging or at the end of a feature, not after every edit.
+A review by the same model repeats its own reasoning, so Codex reviews. The review happens before merging or at the end of a feature, not after every edit. In the prototype mode it runs when the human asks.
 
 1. Find the base of the diff: the last version tag (`git describe --tags --abbrev=0`), the commit before the feature started, or what the human named. Check that `tools/py tools/gate.py --full` is green.
 2. Save the diff and a brief:
@@ -18,7 +18,7 @@ A review by the same model repeats its own reasoning, so Codex reviews. The revi
    - what the feature does;
    - a link to the spec `docs/specs/…`, if there is one;
    - what to look at especially (hot-path perf, the invariants of AGENTS.md);
-   - the feature's entries of `docs/gate-changes.md` (visible in that file's diff): gate edits the gate reviewer passed without the human. Ask Codex to check, together with the rest of the diff, whether any of them weakens the gate.
+   - the feature's entries of `docs/gate-changes.md` (visible in that file's diff): gate changes that passed without the human — the gate reviewer's in production; in prototype every edit of a gate file outside the core, every accepted digest and every drop in the test count. Ask Codex to check, together with the rest of the diff, whether any of them weakens the gate.
 3. Run Codex read-only:
    ```bash
    codex exec -s read-only -C "$PWD" -o artifacts/review/$STAMP-codex.md \

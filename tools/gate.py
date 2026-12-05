@@ -9,9 +9,14 @@
   tools/py tools/gate.py --accept-digests    store current scenario digests as reference (human confirms)
   tools/py tools/gate.py --accept-new-digests  store digests only where a scenario has none yet; a changed
                                              one stays red (only tightens the gate: no human needed)
-  tools/py tools/gate.py --accept-test-count accept a smaller number of tests (human confirms)
+  tools/py tools/gate.py --accept-test-count accept a smaller number of tests (human confirms): a suite that passes
+                                             takes its new count, a failed or unrun one keeps its old count
 
-Exit codes: 0 green, 1 red, 3 infrastructure failure (no Godot, timeout).
+harness.json "mode": "production" — a changed digest and fewer tests are red until the human accepts them;
+"prototype" — the same checks, but the gate accepts a changed or missing digest and fewer tests by itself and
+journals each in docs/gate-changes.md. The summary line names the mode: GATE OK fast [prototype]: …
+
+Exit codes: 0 green, 1 red, 3 infrastructure failure (no Godot, timeout, an unknown mode in harness.json).
 Only failures are printed; every run is appended to artifacts/gate/history.jsonl.
 """
 from __future__ import annotations
@@ -33,8 +38,8 @@ from typing import Any, Callable
 
 import godot
 from approvals import stop_message
-from common import (ARTIFACTS, BASELINES, GAME, GAME_CODE_DIR, HEAVY_DIRS, ROOT, TOOLS, project_files, read_json,
-                    rel, write_json)
+from common import (ARTIFACTS, BASELINES, CONFIG_ERROR, CONFIG_FILE, GAME, GAME_CODE_DIR, HEAVY_DIRS, MODE, PROTOTYPE,
+                    ROOT, TOOLS, journal_gate_change, project_files, read_json, rel, write_json)
 from lint_resources import lint_tree
 
 GATE_DIR = ARTIFACTS / "gate"
@@ -82,8 +87,8 @@ class GateResult:
         if self.verdict == "ok":
             infos = ", ".join(s.info or s.name for s in self.steps)
             note = " (unchanged since the last run)" if self.cached else ""
-            return f"GATE OK {self.mode}: {infos} — {self.duration_s:.1f} s{note}"
-        lines = [f"GATE {self.verdict.upper()} {self.mode} — {self.duration_s:.1f} s"
+            return f"GATE OK {self.mode} [{MODE}]: {infos} — {self.duration_s:.1f} s{note}"
+        lines = [f"GATE {self.verdict.upper()} {self.mode} [{MODE}] — {self.duration_s:.1f} s"
                  + (" (cached: nothing changed since the last red run)" if self.cached else "")]
         for step in self.steps:
             mark = "✓" if step.ok else "✗"
@@ -102,7 +107,8 @@ def _game_files(game: Path = GAME) -> list[Path]:
 
 
 def _tool_files() -> list[Path]:
-    paths = list(TOOLS.glob("*.py")) + [SCENARIOS, TOOLS / "log_allowlist.txt"]
+    # harness.json too: switching the mode must not reuse a verdict cached in the other one
+    paths = list(TOOLS.glob("*.py")) + [SCENARIOS, TOOLS / "log_allowlist.txt", CONFIG_FILE]
     paths += [p for p in FIXTURES.rglob("*") if p.is_file()] + [p for p in BASELINES.rglob("*") if p.is_file()]
     return sorted(p for p in paths if p.exists())
 
@@ -126,7 +132,8 @@ def import_fingerprint(game: Path = GAME) -> str:
         name = path.relative_to(game).as_posix()
         digest.update(name.encode())
         text_file = path.suffix in TEXT_SUFFIXES
-        if not text_file or (path.suffix == ".gd" and "class_name" in path.read_text(errors="replace")):
+        if not text_file or (path.suffix == ".gd"
+                             and "class_name" in path.read_text(encoding="utf-8", errors="replace")):
             st = path.stat()
             digest.update(f"|{st.st_size}|{st.st_mtime_ns}".encode())
         digest.update(b"\n")
@@ -266,10 +273,28 @@ def step_tests(targets: list[str], label: str, game: Path = GAME, check_count: b
     return step
 
 
+# --accept-test-count: a suite that passed with fewer tests takes its new count. A suite that failed, crashed or
+# did not run keeps the count it had (step_tests reaches _check_test_count only for a green suite).
+_accept_fewer_tests = False
+
+
 def _check_test_count(step: Step, label: str, total: int) -> Step:
     counts = read_json(TEST_COUNTS, {})
     known = counts.get(label, 0)
-    if total < known:
+    if total < known and (PROTOTYPE or _accept_fewer_tests):
+        if PROTOTYPE:  # a prototype throws code away: accepted, but never silently — the journal comes first
+            try:
+                journal_gate_change("`tools/baselines/test_counts.json` — prototype: fewer tests, accepted by the gate",
+                                    f"tests:{label}: {known} → {total}.")
+            except OSError as error:
+                step.ok = False
+                step.lines.insert(0, f"fewer tests: {known} before, {total} now, and the journal docs/gate-changes.md "
+                                     f"cannot be written ({error}) — the drop is not accepted")
+                return step
+            step.info += f" ({known - total} fewer: accepted, journaled)"
+        counts[label] = total
+        write_json(TEST_COUNTS, counts)
+    elif total < known:
         step.ok = False
         step.lines.insert(0, f"fewer tests: {known} before, {total} now. A suite went missing? If the tests "
                              "were removed on purpose — tools/py tools/gate.py --accept-test-count (the human confirms)")
@@ -298,6 +323,26 @@ def _digest_key(name: str, seed: int, args: list[str]) -> str:
     return f"{name}@{seed} {' '.join(args)}".strip()
 
 
+def judge_digest(label: str, key: str, digest: str, digests: dict, accept: str = "") -> tuple[str, str]:
+    """(problem, accepted change) of one digest run; what is accepted goes into `digests`. accept: "" compares,
+    "all" stores every digest, "new" stores only missing ones. In the prototype mode a missing or changed digest
+    is accepted as well, and the change is returned for the journal."""
+    known = digests.get(key)
+    if not digest:  # an empty digest would be stored and then match forever
+        return (f"{label}: the run left no digest in its state (artifacts/runs/…json) — the harness did not write the "
+                "state, so there is nothing to compare"), ""
+    if known == digest:
+        return "", ""
+    change = f"`{key}`: {known or 'none'} → {digest}" if PROTOTYPE else ""
+    if accept == "all" or (accept == "new" and known is None) or PROTOTYPE:
+        digests[key] = digest
+        return "", change
+    if known is None:
+        return f"{label}: no reference digest — tools/py tools/gate.py --accept-new-digests", ""
+    return (f"{label}: digest changed ({known} → {digest}). The same seed now behaves differently. On purpose "
+            "(balance, rules) — --accept-digests (the human confirms), otherwise it is a regression"), ""
+
+
 @_timed
 def step_scenarios(accept_digests: str = "") -> Step:
     """accept_digests: "" compares, "all" stores every digest, "new" stores only missing ones."""
@@ -305,6 +350,7 @@ def step_scenarios(accept_digests: str = "") -> Step:
     digests = read_json(DIGESTS, {})
     step = Step("scenarios", True)
     runs = 0
+    changes: list[str] = []
     for entry in config.get("headless", []):
         for seed in entry.get("seeds", [1]):
             runs += 1
@@ -316,20 +362,28 @@ def step_scenarios(accept_digests: str = "") -> Step:
                 step.lines += [f"{label}: {p}" for p in problems] + [f"{label}: {l}" for l in _godot_step(label, result).lines]
                 continue
             if entry.get("digest"):
-                key, digest = _digest_key(name, seed, args), state.get("digest", "")
-                if accept_digests == "all" or (accept_digests == "new" and key not in digests):
-                    digests[key] = digest
-                elif key not in digests:
+                problem, change = judge_digest(label, _digest_key(name, seed, args), state.get("digest", ""),
+                                               digests, accept_digests)
+                if problem:
                     step.ok = False
-                    step.lines.append(f"{label}: no reference digest — tools/py tools/gate.py --accept-new-digests")
-                elif digests[key] != digest:
-                    step.ok = False
-                    step.lines.append(f"{label}: digest changed ({digests[key]} → {digest}). The same seed now behaves "
-                                      "differently. On purpose (balance, rules) — --accept-digests (the human "
-                                      "confirms), otherwise it is a regression")
-    if accept_digests:
+                    step.lines.append(problem)
+                if change:
+                    changes.append(change)
+    if changes:  # the journal first: an accepted change is never unaudited
+        try:
+            journal_gate_change("`tools/baselines/digests.json` — prototype: digests accepted by the gate",
+                                "A new reference, or the same seed behaving differently now (balance, rules or a "
+                                "regression):\n\n"
+                                + "\n".join(f"- {change}" for change in changes))
+        except OSError as error:
+            step.ok = False
+            step.lines.append(f"docs/gate-changes.md: the journal cannot be written ({error}) — "
+                              f"{len(changes)} digest change(s) not accepted")
+            step.info = f"{runs} runs"
+            return step
+    if accept_digests or changes:
         write_json(DIGESTS, digests)
-    step.info = f"{runs} runs"
+    step.info = f"{runs} runs" + (f", {len(changes)} digest(s) accepted and journaled" if changes else "")
     return step
 
 
@@ -356,7 +410,10 @@ def _build_selftest_project() -> Path:
     heavy = [Path(d).name for d in HEAVY_DIRS if (ROOT / d).resolve().is_relative_to(GAME.resolve())]
     service = (".godot", ".git", "addons", "artifacts", "versions", "tools", ".claude", "docs", *heavy)
     shutil.copytree(GAME, work, ignore=shutil.ignore_patterns(*service))
-    (work / "addons").symlink_to(GAME / "addons", target_is_directory=True)
+    try:
+        (work / "addons").symlink_to(GAME / "addons", target_is_directory=True)
+    except OSError:  # Windows without the right to make symlinks: a copy is slower, the result is the same
+        shutil.copytree(GAME / "addons", work / "addons")
     return work
 
 
@@ -447,6 +504,7 @@ def _record(result: GateResult) -> None:
     entry = {
         "time": datetime.now().isoformat(timespec="seconds"),
         "mode": result.mode,
+        "harness_mode": MODE,
         "verdict": result.verdict,
         "duration_s": round(result.duration_s, 1),
         "cached": result.cached,
@@ -485,6 +543,7 @@ def _stop_hook(result: GateResult, payload: dict) -> int:
 
 
 def main() -> int:
+    global _accept_fewer_tests
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fast", action="store_true")
@@ -502,8 +561,12 @@ def main() -> int:
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         payload = json.loads(raw) if raw.strip() else {}
 
-    if options.accept_test_count:
-        write_json(TEST_COUNTS, {})
+    if CONFIG_ERROR:  # nothing runs on a configuration the human has to fix
+        name = next(n for n in ("fast", "full", "self-test", "accept-digests", "accept-new-digests", "accept-test-count")
+                    if getattr(options, n.replace("-", "_")))
+        result = GateResult(name, [Step("config", False, [CONFIG_ERROR], infra=True)], 0.0)
+    elif options.accept_test_count:
+        _accept_fewer_tests = True
         result = run_full()
     elif options.fast:
         result = run_fast(use_cache=not options.no_cache)

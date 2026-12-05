@@ -19,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from common import GAME, GODOT_BIN, HEAVY_DIRS, ROOT, TOOLS, in_godot, mark_godot_ignored
+from common import CONFIG_ERROR, GAME, GODOT_BIN, HEAVY_DIRS, MODE, ROOT, TOOLS, in_godot, mark_godot_ignored
 
 AUTOLOAD_VALUE = '"*res://harness/harness.gd"'
 GDUNIT_PLUGIN = "res://addons/gdUnit4/plugin.cfg"
@@ -136,9 +136,15 @@ def check_godot() -> bool:
     return True
 
 
+def venv_python() -> Path:
+    """The venv's interpreter: bin/python on macOS and Linux, Scripts/python.exe on Windows."""
+    venv = TOOLS / ".venv"
+    return venv / "Scripts" / "python.exe" if sys.platform == "win32" else venv / "bin" / "python"
+
+
 def ensure_venv() -> None:
     venv = TOOLS / ".venv"
-    python = venv / "bin" / "python"
+    python = venv_python()
     if not python.exists():
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
     probe = subprocess.run([str(python), "-c", "import PIL"], capture_output=True)
@@ -177,7 +183,10 @@ def ensure_git() -> None:
 
 
 def run_tool(*args: str) -> int:
-    python = TOOLS / "py"
+    if sys.platform == "win32":  # tools/py is a shell script: Windows cannot start it directly
+        python = venv_python() if venv_python().exists() else Path(sys.executable)
+    else:
+        python = TOOLS / "py"
     return subprocess.run([str(python), *args], cwd=ROOT).returncode
 
 
@@ -190,6 +199,10 @@ def main() -> int:
 
     sys.stdout.reconfigure(line_buffering=True)
     print(f"godot-agent-harness: setting up {ROOT}")
+    if CONFIG_ERROR:
+        say("✗", CONFIG_ERROR)
+    else:
+        say("✓", f"mode: {MODE} (harness.json; docs/harness.md, \"Modes\")")
     if not check_godot():
         return 3
     if not args.no_venv:
@@ -218,8 +231,12 @@ def main() -> int:
     print("\nNext:")
     if fast != 0:
         print("  • The gate is red: usually old code that fails strict typing. Fix it from the list above.")
-    print("  • Reference digests (a window opens): tools/py tools/gate.py --accept-new-digests")
-    print("  • The perf baseline of this machine (a window, ~90 s): tools/py tools/perf.py --repeat 3 --accept")
+    if MODE == "prototype" and not CONFIG_ERROR:
+        print("  • Prototype mode: gate.py --full stores the scenario digests by itself (a window opens); the perf "
+              "baseline waits until you need /perf-check: tools/py tools/perf.py --repeat 3 --accept")
+    else:
+        print("  • Reference digests (a window opens): tools/py tools/gate.py --accept-new-digests")
+        print("  • The perf baseline of this machine (a window, ~90 s): tools/py tools/perf.py --repeat 3 --accept")
     print("  • Fill in the header of AGENTS.md (genre, style, platforms) and the \"Project invariants\" section.")
     print("  • Restart Claude Code in this folder so it picks up the hooks and CLAUDE.md (/hooks shows them).")
     return 0 if self_test == 0 and fast == 0 else 1

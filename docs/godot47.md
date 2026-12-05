@@ -45,6 +45,14 @@ The project's `[debug]` settings turn warnings into parse errors.
 - **A lambda captures a local variable by value.** After `var hit: bool = false` and `sig.connect(func() -> void: hit = true)` the outer `hit` stays `false`. It hits tests and scenarios on signals most often. With `confusable_capture_reassignment=2` it is the parse error "Reassigning lambda capture does not modify the outer local variable". Keep shared state in a reference type: `var state: Dictionary = {"hit": false}`, and `state["hit"] = true` in the lambda.
 - **An override inherits the return type (4.7).** If the parent has `func value() -> int`, an override without `return` gives "Not all code paths return a value", even when no type is written on it.
 
+## Integers and determinism (verified on 4.7.1)
+
+- **`int` is signed 64-bit and wraps silently:** `9223372036854775807 + 1` is `-9223372036854775808`, a product wraps the same way. `>>` keeps the sign (`-8 >> 1` is `-4`); a logical shift needs a mask. On constants a negative `>>` is a parse error.
+- **A hex literal above `0x7FFFFFFFFFFFFFFF`** prints `ERROR: Cannot represent … as a 64-bit signed integer` and becomes `9223372036854775807`. Write such constants as signed decimals (`0x9E3779B97F4A7C15` is `-7046029254386353131`).
+- **A float literal may parse one ulp off.** `-0.22034050321745702` and `0.38982974839127150` do not give the nearest double, though Python's `repr` round-trips them. Do not pin exact floats in tests: pin the integer behind them or compare with a tolerance.
+- **A bare call takes the global function over the class's own method of the same name.** Inside a class with `func randf()`, a plain `randf()` calls `@GlobalScope.randf()`, silently. Write `self.randf()`.
+- **Rules that must replay on every machine use the integer API of `Rng`** (`below`, `range_int`, `chance_bp` in basis points, `pick_index`) and integer math. Float functions (`sin`, `pow`, `exp`…) depend on the platform's math library, and the engine's `RandomNumberGenerator` is an implementation detail: neither is promised to give the same bits elsewhere (a rule, not a measurement — only macOS was checked).
+
 ## Godot 4.4–4.7: what the model knows poorly
 
 Verified on 4.7.1 (macOS):
