@@ -12,6 +12,10 @@ install  Add the harness to an existing repository, or upgrade it (run again aft
          merged (the harness section between <!-- godot-harness:start/end --> markers is replaced, the
          project's text around it is kept; the markers keep the harness's former name on purpose);
          project.godot is patched by tools/harness_setup.py. Nothing is committed.
+
+Mode (harness.json "mode"): a new project starts in "prototype". install keeps the mode a project has; a
+project without the key gets "production", the behaviour it had, and the installer says so — it never makes
+the gate of a living project softer on its own.
 """
 from __future__ import annotations
 
@@ -46,7 +50,7 @@ HARNESS_OWNED = (
     "game/harness/harness_perf.gd", "game/harness/harness_io.gd", "game/harness/check_all.gd",
     "game/harness/scenarios/smoke_boot.gd", "game/harness/scenarios/selftest_frozen.gd",
     "game/harness/scenarios/perf_probe.gd",
-    "game/tests/unit/test_harness_options.gd",
+    "game/tests/unit/test_harness_options.gd", "tools/tests/",
 )
 # Project-owned: created only when missing (the project tunes them).
 PROJECT_OWNED = (
@@ -56,6 +60,7 @@ PROJECT_OWNED = (
 # The Godot reference: the harness section between the markers is replaced, the project's pitfalls below
 # it are kept (merge_reference).
 REFERENCE = "docs/godot47.md"
+MODES = ("prototype", "production")
 # Rng and its test come together and only into a project without an Rng (install_rng): a project's Rng is its
 # own, and replacing it would change every digest.
 RNG_TEST = "game/tests/unit/test_rng.gd"
@@ -181,24 +186,41 @@ def merge_settings(dest: Path) -> str:
     return "merged"
 
 
-def write_config(target: Path, godot_dir: str) -> str:
+def write_config(target: Path, godot_dir: str) -> tuple[str, str]:
+    """(what happened to harness.json, a note on the mode for the human)."""
     dest = target / "harness.json"
+    template = json.loads((TEMPLATE / "harness.json").read_text(encoding="utf-8"))
     if dest.exists():
         config = json.loads(dest.read_text(encoding="utf-8"))
-        template = json.loads((TEMPLATE / "harness.json").read_text(encoding="utf-8"))
         config["harness_version"] = template["harness_version"]
+        mode_note = mode_kept_or_set(config)
         added = [key for key in template if key not in config]  # keys of a newer harness, with defaults
         for key in added:
             config[key] = template[key]
         dest.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return "version updated, the project's settings untouched" + (
-            f"; new keys with defaults: {', '.join(added)}" if added else "")
-    config = json.loads((TEMPLATE / "harness.json").read_text(encoding="utf-8"))
+            f"; new keys with defaults: {', '.join(added)}" if added else ""), mode_note
+    config = {key: value for key, value in template.items() if key != "mode"}
+    mode_note = mode_kept_or_set(config)
     config["godot_dir"] = godot_dir or "."
     config["heavy_dirs"] = []  # an existing repo decides itself which folders leave git
     dest.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return ("created; heavy_dirs is empty — list the folders of heavy files to keep them out of git "
-            "and version them with snapshot.py")
+            "and version them with snapshot.py"), mode_note
+
+
+def mode_kept_or_set(config: dict) -> str:
+    """An installed project keeps its mode; without one it gets "production" — the gate it had — and is told."""
+    mode = config.get("mode")
+    if mode in MODES:
+        return f"mode: {mode} (kept)"
+    if mode is not None:
+        return (f"! mode: {json.dumps(mode, ensure_ascii=False)} is unknown and left as it is: the gate is red until "
+                "you set \"prototype\" or \"production\" in harness.json")
+    config["mode"] = "production"
+    return ("! mode: production — harness.json had no \"mode\", so the project keeps the strict gate it had. "
+            "A prototype can switch to \"prototype\" (docs/harness.md, \"Modes\"): changed digests, fewer tests and "
+            "edits of non-core gate files are then accepted and journaled instead of waiting for you.")
 
 
 def install_rng(target: Path, godot_dir: str) -> str:
@@ -217,7 +239,8 @@ def install_rng(target: Path, godot_dir: str) -> str:
 
 
 def install(target: Path, godot_dir: str) -> list[str]:
-    report = [f"harness.json: {write_config(target, godot_dir)}"]
+    config_note, mode_note = write_config(target, godot_dir)
+    report = [f"harness.json: {config_note}", mode_note]
     for entry in HARNESS_OWNED:
         copy_entry(entry, target, godot_dir, overwrite=True)
     report.append(f"harness files: {len(HARNESS_OWNED)} entries updated")
@@ -259,6 +282,7 @@ def cmd_new(args: argparse.Namespace) -> int:
     config = json.loads(write_config_path.read_text(encoding="utf-8"))
     config["godot_dir"] = args.godot_dir
     config["heavy_dirs"] = ["art", f"{args.godot_dir}/assets"]
+    config["mode"] = "prototype"  # a new game starts as a prototype; production is the human's switch later
     write_config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     agents = target / "AGENTS.md"
     agents.write_text(agents.read_text(encoding="utf-8").replace("<Game title>", args.name), encoding="utf-8")
@@ -266,6 +290,9 @@ def cmd_new(args: argparse.Namespace) -> int:
         f"# {args.name}\n\nA Godot 4.7 game with the godot-agent-harness: rules — `AGENTS.md`, "
         "workflow — `docs/flow.md`, how the harness works — `docs/harness.md`.\n", encoding="utf-8")
     print(f"Project created: {target}")
+    print("Mode: prototype — the same checks, but changed digests, fewer tests and edits of non-core gate files are "
+          "accepted and journaled (docs/gate-changes.md). Before a release switch to production: docs/harness.md, "
+          "\"Modes\".")
     if args.no_setup:
         return 0
     extra = ["--name", args.name, "--commit"] + (["--no-venv"] if args.no_venv else [])
@@ -279,7 +306,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         print(f"No {args.godot_dir}/project.godot in {target}. Name the Godot project folder: --godot-dir <path>")
         return 1
     for line in install(target, args.godot_dir):
-        print(f"• {line}")
+        print(line if line.startswith("!") else f"• {line}")
     if args.no_setup:
         return 0
     return run_setup(target, ["--no-venv"] if args.no_venv else [])

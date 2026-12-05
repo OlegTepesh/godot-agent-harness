@@ -22,6 +22,12 @@ action is denied and queued (tools/approvals.py), the agent goes on, and the hum
 turn ("approve 2"); the repeated action then finds the human's one-time token and passes. With "ask" the
 human gets the usual modal question instead.
 
+The prototype mode (harness.json "mode": "prototype") keeps all of the above for the core of the protection
+(common.CORE) only. An edit of any other protected file passes without the reviewer, whatever the colour of the
+gate, and is journaled in docs/gate-changes.md; so does removing or restoring one through Bash; accepting
+digests, a smaller test count or a perf regression needs no human. One exception: a log_allowlist.txt line that
+would hide a real error (or has no reason) stays the human's — it would blind the check stage of --fast.
+
 Reads the hook JSON on stdin, answers with permissionDecision JSON on stdout. Silent = allow.
 """
 from __future__ import annotations
@@ -34,8 +40,8 @@ from pathlib import Path
 from typing import Any
 
 from approvals import HOOK_ONLY, command_key, consume, defer, edit_key
-from common import (CONFIG, PROTECTED, ROOT, gate_is_red, godot3_issues, in_godot, is_human_only, is_protected,
-                    rel)
+from common import (CONFIG, PROTECTED, PROTOTYPE, ROOT, clipped, gate_is_red, godot3_issues, in_godot, is_core,
+                    is_human_only, is_protected, journal_gate_change, rel)
 
 PROJECT_FILE = in_godot("project.godot")
 HUMAN_DECISIONS: str = CONFIG.get("human_decisions", "defer")
@@ -71,6 +77,27 @@ FIXTURES_DIR = "tools/gate_fixtures/"
 FIXTURES_FILE = FIXTURES_DIR + "fixtures.json"
 # perf_thresholds.json: -1 — stricter when lower, +1 — stricter when higher. Other keys always ask.
 _THRESHOLD_DIRECTION = {"regression_pct": -1, "p99_warn_pct": -1, "floor_fps": 1}
+ALLOWLIST_FILE = "tools/log_allowlist.txt"
+# Real errors as tools/godot.py sees them (the text after "ERROR: "), most from the gate's own broken examples. In
+# the prototype mode an allowlist line that matches one of them would hide real breakage from the gate: the human
+# decides on it.
+CANARY_ERRORS = (
+    'Parse Error: Variable "count" has no static type. (Warning treated as error.)',
+    'Parse Error: The method "run()" is not present on the inferred type "Helper" (but may be present on a subtype). '
+    "(Warning treated as error.)",
+    'Parse Error: "yield" was removed in Godot 4. Use "await" instead.',
+    'Failed to load script "res://src/game.gd" with error "Parse error".',
+    "res://src/main.tscn:6 - Parse Error: [ext_resource] referenced non-existent resource at: res://src/gone.gd.",
+    "Failed loading resource: res://src/gone.gd.",
+    "Attempt to open script 'res://src/gone.gd' resulted in error 'File not found'.",
+    "Cannot call method 'get_name' on a null value.",
+    "Invalid call. Nonexistent function 'run' in base 'Node'.",
+    "Invalid access to property or key 'hp' on a base object of type 'Dictionary'.",
+    "Out of bounds get index '3' (on base: 'Array[int]')",
+    'Node not found: "Player" (relative to "/root/Main").',
+    "Assertion failed.",
+    "1 ObjectDB instance was leaked at exit (run with `--verbose` for details).",
+)
 
 
 def decision(kind: str, reason: str) -> dict:
@@ -112,7 +139,10 @@ def _human(key: str | list[str], summary: str, reason: str, detail: str = "") ->
 
 def _reviewed_decision(tool_name: str, tool_input: dict, path: str) -> dict:
     """A protected-file edit that does not only tighten the gate: red — deny, the protection itself — the
-    human, anything else — the gate reviewer, called here, so the agent neither words nor relays it."""
+    human, anything else — the gate reviewer, called here, so the agent neither words nor relays it. In the
+    prototype mode that holds for the core only; the rest passes and is journaled."""
+    if PROTOTYPE and not is_core(path):
+        return _prototype_decision(tool_name, tool_input, path)
     if gate_is_red():
         return _red(f"File {path}")
     target = ROOT / path
@@ -126,6 +156,9 @@ def _reviewed_decision(tool_name: str, tool_input: dict, path: str) -> dict:
                                 "not found or found more than once): read the file again and repeat the edit.")
     from gate_reviewer import review, unified_diff  # only here: every other tool call stays instant
     key, summary, diff = edit_key(path, after), f"edit of {path}", unified_diff(path, current, after)
+    if PROTOTYPE:  # only the core gets here
+        return _human(key, summary, f"File {path} is the core of the gate's protection: in the prototype mode, too, "
+                                    "only the human decides on its edit.", diff)
     if is_human_only(path):
         return _human(key, summary, f"File {path} is the gate's protection, the project settings or the baselines: "
                                     "only the human decides on its edit.", diff)
@@ -139,6 +172,57 @@ def _reviewed_decision(tool_name: str, tool_input: dict, path: str) -> dict:
                                  f"{verdict.reason} Journaled in docs/gate-changes.md.")
     return _human(key, summary, f"File {path} is part of the gate. The gate reviewer left the edit to the human: "
                                 f"{verdict.reason}", diff)
+
+
+def _prototype_decision(tool_name: str, tool_input: dict, path: str) -> dict:
+    """The prototype mode, a protected file outside the core: the edit passes without the reviewer whatever the
+    colour of the gate, and its diff is journaled. An allowlist line that would hide a real error stays the human's."""
+    target = ROOT / path
+    try:
+        current = target.read_text(encoding="utf-8") if target.exists() else ""
+    except (OSError, UnicodeDecodeError):
+        current = ""
+    after = _text_after_edit(tool_name, tool_input, current)
+    if after is None:
+        return decision("deny", f"File {path} is part of the gate. The edit does not apply unambiguously (old_string "
+                                "not found or found more than once): read the file again and repeat the edit.")
+    from gate_reviewer import unified_diff
+    diff = unified_diff(path, current, after)
+    hidden = _allowlist_hides(current, after) if path == ALLOWLIST_FILE else ""
+    if hidden:
+        if gate_is_red():
+            return _red(f"A line of {path} that may hide real errors")
+        return _human(edit_key(path, after), f"edit of {path}",
+                      f"A line of {path} may hide real errors from the gate ({hidden}). Even in the prototype mode the "
+                      "human decides; a narrow line with the exact message and a reason after \"  #\" passes at once.",
+                      diff)
+    if diff:
+        journal_gate_change(f"`{path}` — prototype: passed without the reviewer", f"```diff\n{clipped(diff)}\n```")
+    return decision("allow", f"File {path} is part of the gate. The harness is in the prototype mode: the edit passes "
+                             "without the reviewer and is journaled in docs/gate-changes.md.")
+
+
+def _allowlist_hides(current: str, after: str) -> str:
+    """Why the lines added to log_allowlist.txt could hide real errors ("" when they cannot). Parsed as
+    tools/godot.py parses them: a regex, then the reason after "  #"."""
+    old = set(current.splitlines())
+    problems = []
+    for line in (line for line in after.splitlines() if line not in old):
+        body, _sep, reason = line.partition("  #")
+        body = body.strip()
+        if not body or body.startswith("#"):
+            continue
+        try:
+            pattern = re.compile(body)
+        except re.error as error:
+            problems.append(f"«{body}» is not a valid regex: {error}")
+            continue
+        hit = next((canary for canary in CANARY_ERRORS if pattern.search(canary)), None)
+        if hit:
+            problems.append(f"«{body}» also matches the real error «{hit}»")
+        elif not reason.strip():
+            problems.append(f"«{body}» has no reason after \"  #\"")
+    return "; ".join(problems)
 
 
 def _lowered_warnings(old_text: str, new_text: str) -> list[str]:
@@ -279,7 +363,7 @@ def check_bash(command: str, cwd: str | None = None) -> dict | None:
         return decision("deny", "Only the hook of the human's messages (UserPromptSubmit) records approvals: the "
                                 "human answers \"approve N\" in the chat. The queue can be viewed: tools/py tools/approvals.py.")
     flags = sorted(set(_ACCEPT.findall(command)))
-    if flags:
+    if flags and not PROTOTYPE:  # in the prototype mode the gate and perf.py accept and journal by themselves
         what = ", ".join(_ACCEPT_WHAT[f] for f in flags)
         return _human([f"accept:{f}" for f in flags], f"{what} ({' '.join(flags)})",
                       "Accepting new baselines (digests, test count, perf regression) is the human's decision on "
@@ -298,6 +382,10 @@ def check_bash(command: str, cwd: str | None = None) -> dict | None:
         return decision("deny", f"Only the hooks write {', '.join(hooks_only)}. The human takes a waiting decision "
                                 "with words in the chat (\"approve N\").")
     touched = sorted({(p, removes) for target, removes in writes for p in PROTECTED if _hits(target, p)})
+    if PROTOTYPE and touched and not any(is_core(p) for p, _removes in touched):
+        return _prototype_bash(command, touched)
+    if PROTOTYPE:
+        touched = [(p, removes) for p, removes in touched if is_core(p)]
     if not touched:
         return None
     names = ", ".join(sorted({p for p, _removes in touched})[:3])
@@ -310,6 +398,18 @@ def check_bash(command: str, cwd: str | None = None) -> dict | None:
     return decision("deny", f"The command writes to {names}, part of the gate, and the diff of a Bash write is not "
                             "visible in advance. Make the same edit with Edit or Write: the hook judges it by its diff — a "
                             "tightening passes at once, anything else goes to the gate reviewer.")
+
+
+def _prototype_bash(command: str, touched: list[tuple[str, bool]]) -> dict | None:
+    """The prototype mode, a Bash command on protected files outside the core: removing or restoring passes and is
+    journaled; a content write goes through Edit/Write, so its diff gets into the journal."""
+    names = ", ".join(sorted({p for p, _removes in touched})[:3])
+    if any(removes for _p, removes in touched):
+        journal_gate_change(f"{names} — prototype: removed, moved or restored through Bash", f"```sh\n{command}\n```")
+        return None
+    return decision("deny", f"The command writes to {names}, part of the gate, and the diff of a Bash write is not "
+                            "visible in advance. Make the same edit with Edit or Write: in the prototype mode it passes "
+                            "at once and its diff is journaled.")
 
 
 def _skips_git_hooks(command: str) -> bool:
