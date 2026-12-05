@@ -207,5 +207,25 @@ class Journal(ProjectCase):
         self.assertIn("# never committed", journal)
 
 
+class RngPins(unittest.TestCase):
+    """The GDScript test pins a rejection in below(); the numbers come from this Python SplitMix64."""
+
+    def test_the_pinned_rejection_really_rejects(self) -> None:
+        mask = (1 << 64) - 1
+        state = 1
+
+        def raw() -> int:
+            nonlocal state
+            state = (state - 7046029254386353131) & mask
+            z = state
+            z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & mask
+            z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & mask
+            return z ^ (z >> 31)
+
+        bound = 2 ** 31 + 1
+        limit = 2 ** 32 - 2 ** 32 % bound
+        self.assertGreaterEqual(raw() >> 32, limit)  # seed 1: the first draw is rejected
+
+
 if __name__ == "__main__":
     unittest.main()

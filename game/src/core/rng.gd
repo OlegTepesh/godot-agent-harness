@@ -3,8 +3,9 @@ class_name Rng
 ## Global randf()/randi()/randomize() are banned by tools/lint_resources.py outside this file.
 ##
 ## SplitMix64 on 64-bit ints, written here rather than taken from the engine: RandomNumberGenerator is
-## PCG32, an implementation detail Godot may change, and its API is float. The integer API below gives the
-## same numbers for the same seed on every Godot version and platform — rules, damage, economy, bots:
+## PCG32, an implementation detail Godot may change, and its API is float. The integer API below is built to
+## give the same numbers for the same seed whatever the Godot version and platform (verified on Godot 4.7.1,
+## macOS arm64 only) — rules, damage, economy, bots:
 ##   next_u64() · below(n) · range_int(lo, hi) · chance_bp(bp) · pick_index(size)
 ## The float helpers randf() · randf_range() · randi_range() · chance() sit on top of it (randf takes the
 ## top 53 bits). Float arithmetic beyond + - * / (sin, pow, sqrt…) is not promised to match across
@@ -60,7 +61,8 @@ static func range_int(lo: int, hi: int) -> int:
 	return _main.range_int(lo, hi)
 
 
-## True with a chance of bp basis points (2500 = 25%). Always draws one number, whatever bp is.
+## True with a chance of bp basis points (2500 = 25%). Always one bounded draw below(BP), whatever bp is; that
+## draw may take more than one raw 64-bit output when below() throws a value away.
 static func chance_bp(bp: int) -> bool:
 	return _main.chance_bp(bp)
 

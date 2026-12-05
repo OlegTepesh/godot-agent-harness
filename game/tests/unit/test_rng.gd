@@ -25,6 +25,15 @@ func test_pinned_outputs_match_the_reference() -> void:
 	assert_array([Rng.chance(0.5), Rng.chance(0.5)]).is_equal([true, false])
 
 
+func test_below_throws_away_a_draw_above_the_last_full_range() -> void:
+	# seed 1, n = 2^31 + 1: the first 32-bit draw, 2433363436, is past the limit 2147483649 and must be thrown away
+	# (without the rejection loop below() would return 285879787, and every later number would shift)
+	Rng.reseed(1)
+	assert_array([Rng.below(2147483649), Rng.below(2147483649), Rng.below(2147483649)]).is_equal(
+			[1908508304, 1908102360, 1226250462])
+	assert_int(Rng.next_u64()).is_equal(-3800091893662914666)
+
+
 func test_pinned_forks() -> void:
 	Rng.reseed(1)
 	var first := Rng.fork(1)
