@@ -136,9 +136,15 @@ def check_godot() -> bool:
     return True
 
 
+def venv_python() -> Path:
+    """The venv's interpreter: bin/python on macOS and Linux, Scripts/python.exe on Windows."""
+    venv = TOOLS / ".venv"
+    return venv / "Scripts" / "python.exe" if sys.platform == "win32" else venv / "bin" / "python"
+
+
 def ensure_venv() -> None:
     venv = TOOLS / ".venv"
-    python = venv / "bin" / "python"
+    python = venv_python()
     if not python.exists():
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
     probe = subprocess.run([str(python), "-c", "import PIL"], capture_output=True)
@@ -177,7 +183,10 @@ def ensure_git() -> None:
 
 
 def run_tool(*args: str) -> int:
-    python = TOOLS / "py"
+    if sys.platform == "win32":  # tools/py is a shell script: Windows cannot start it directly
+        python = venv_python() if venv_python().exists() else Path(sys.executable)
+    else:
+        python = TOOLS / "py"
     return subprocess.run([str(python), *args], cwd=ROOT).returncode
 
 

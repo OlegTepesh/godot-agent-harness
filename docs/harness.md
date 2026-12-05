@@ -16,7 +16,27 @@ Why no MCP — in [why-not-mcp.md](why-not-mcp.md). The agent's workflow — in 
 - Python 3.10+. `tools/.venv` with Pillow is created during setup; only `capture.py` needs Pillow.
 - git. For `/review` and the gate reviewer — Codex CLI (optional: Claude stands in for both).
 - Claude Code: hooks and subagents. Codex gets the same gate through the git pre-commit.
-- Tested on macOS. On Linux and Windows the timeouts and the Godot queue should work (`fcntl` exists only on POSIX: Windows needs WSL or a change of the lock in `godot.py`).
+- Tested on macOS. Linux should work (the same POSIX calls). Windows is not tested — see "Windows" below.
+
+### Windows
+
+Nothing here has run on Windows. What has a Windows branch, untried:
+
+- the Godot run queue: `msvcrt.locking` of the lock file's first byte instead of `fcntl.flock` (`tools/godot.py`);
+- a timeout kills Godot with `taskkill /F /T` instead of a POSIX process group;
+- the venv's interpreter in `Scripts/python.exe` (`tools/py`, `tools/harness_setup.py`); setup starts the tools with Python itself, not through the shell script;
+- the self-test copies `addons/` when a symlink is not allowed;
+- `perf.py` skips the load-average warning (Windows has none);
+- `guard.py` also stops a bare `godot*.exe` in Bash.
+
+What stays POSIX-only or unknown:
+
+- the hooks of `.claude/settings.json`, `tools/py` and `tools/githooks/pre-commit` are shell: they need Git Bash (Claude Code on Windows runs hooks through it; Git for Windows runs hooks in its `sh`). From cmd or PowerShell call `python tools/gate.py …` directly;
+- the Bash guard parses POSIX shell and `/` paths: `C:\…` paths and PowerShell syntax are not recognised, so the heuristic protection from Bash is weaker there (the pre-commit gate stays);
+- `snapshot.py` stores read-only files and hard links: NTFS supports both, deleting a read-only file there needs its attribute cleared — untried;
+- there is no default Godot path: set `godot_bin` in `harness.json` (`Godot_v4.7.1-stable_win64.exe`);
+- the determinism of the integer `Rng` relies on 64-bit wrapping and an arithmetic `>>`, verified on macOS arm64 only;
+- `capture.py` (window on top, Movie Maker) and perf on D3D12 (the 4.6+ default on Windows) are unmeasured.
 
 ## Contents
 

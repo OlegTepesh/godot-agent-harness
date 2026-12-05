@@ -186,7 +186,7 @@ def main() -> int:
     args = parser.parse_args()
 
     limits = read_json(THRESHOLDS, {})
-    load = os.getloadavg()[0]
+    load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0  # Windows has no load average
     if load > (os.cpu_count() or 4) * 0.6:
         print(f"WARNING: the machine is busy (load {load:.1f}) — the measurement will be noisy")
     out_dir = ARTIFACTS / "perf" / datetime.now().strftime("%Y%m%d-%H%M%S")

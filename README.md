@@ -133,7 +133,8 @@ Then fill in the header of `AGENTS.md` and restart Claude Code in the project fo
 
 ## Honest limits
 
-- Tested on macOS. The Godot queue lock uses `fcntl`: on Windows it needs WSL or a change in `godot.py`. Absolute perf targets are measured on the target hardware; the development machine gives relative numbers only.
+- Tested on macOS only. Absolute perf targets are measured on the target hardware; the development machine gives relative numbers only.
+- Windows: not tested. The Godot queue lock, the timeout kill, the venv path and the self-test copy have Windows branches, untried. The hooks and `tools/py` are shell scripts (Git Bash, which Claude Code on Windows uses); the Bash guard reads POSIX paths and shell syntax; snapshots rely on hard links and read-only files; `godot_bin` has to be set by hand. Details — [docs/harness.md](docs/harness.md#windows).
 - Bash commands are checked heuristically; the git pre-commit gate stands behind them.
 - Live exploration ("click around the running UI") is faster through an MCP; here every check needs a scenario.
 - The effect of a blocking hook is known from practice, not from a controlled study.

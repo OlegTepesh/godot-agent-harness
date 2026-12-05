@@ -126,7 +126,8 @@ def import_fingerprint(game: Path = GAME) -> str:
         name = path.relative_to(game).as_posix()
         digest.update(name.encode())
         text_file = path.suffix in TEXT_SUFFIXES
-        if not text_file or (path.suffix == ".gd" and "class_name" in path.read_text(errors="replace")):
+        if not text_file or (path.suffix == ".gd"
+                             and "class_name" in path.read_text(encoding="utf-8", errors="replace")):
             st = path.stat()
             digest.update(f"|{st.st_size}|{st.st_mtime_ns}".encode())
         digest.update(b"\n")
@@ -356,7 +357,10 @@ def _build_selftest_project() -> Path:
     heavy = [Path(d).name for d in HEAVY_DIRS if (ROOT / d).resolve().is_relative_to(GAME.resolve())]
     service = (".godot", ".git", "addons", "artifacts", "versions", "tools", ".claude", "docs", *heavy)
     shutil.copytree(GAME, work, ignore=shutil.ignore_patterns(*service))
-    (work / "addons").symlink_to(GAME / "addons", target_is_directory=True)
+    try:
+        (work / "addons").symlink_to(GAME / "addons", target_is_directory=True)
+    except OSError:  # Windows without the right to make symlinks: a copy is slower, the result is the same
+        shutil.copytree(GAME / "addons", work / "addons")
     return work
 
 

@@ -208,7 +208,7 @@ def install_rng(target: Path, godot_dir: str) -> str:
     if dest.exists():
         return "already there"
     for script in game.rglob("*.gd"):
-        if not {"addons", "tools", "artifacts"} & set(script.relative_to(target).parts) and re.search(r"^class_name\s+Rng\b", script.read_text(errors="replace"), re.M):
+        if not {"addons", "tools", "artifacts"} & set(script.relative_to(target).parts) and re.search(r"^class_name\s+Rng\b", script.read_text(encoding="utf-8", errors="replace"), re.M):
             return f"NOT installed: class_name Rng already exists in {script.relative_to(target)} — set it as rng_owner"
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(TEMPLATE / TEMPLATE_GODOT / "src/core/rng.gd", dest)
@@ -253,7 +253,8 @@ def cmd_new(args: argparse.Namespace) -> int:
     if args.godot_dir != TEMPLATE_GODOT:
         (target / TEMPLATE_GODOT).rename(target / args.godot_dir)
         for path in (target / ".gitignore",):
-            path.write_text(path.read_text().replace(f"{TEMPLATE_GODOT}/", f"{args.godot_dir}/"))
+            text = path.read_text(encoding="utf-8").replace(f"{TEMPLATE_GODOT}/", f"{args.godot_dir}/")
+            path.write_text(text, encoding="utf-8")
     write_config_path = target / "harness.json"
     config = json.loads(write_config_path.read_text(encoding="utf-8"))
     config["godot_dir"] = args.godot_dir

@@ -1,7 +1,13 @@
 #!/bin/sh
-# Run a tools/ script with the project venv (Python + Pillow); falls back to python3.
+# Run a tools/ script with the project venv (Python + Pillow); falls back to python3, then python.
+# The venv's python is in bin/ on macOS and Linux, in Scripts/ on Windows (Git Bash; not verified on Windows).
 DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ -x "$DIR/.venv/bin/python" ]; then
-	exec "$DIR/.venv/bin/python" "$@"
+for PY in "$DIR/.venv/bin/python" "$DIR/.venv/Scripts/python.exe"; do
+	if [ -x "$PY" ]; then
+		exec "$PY" "$@"
+	fi
+done
+if command -v python3 >/dev/null 2>&1; then
+	exec python3 "$@"
 fi
-exec python3 "$@"
+exec python "$@"

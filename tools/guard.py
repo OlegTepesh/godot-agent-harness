@@ -52,7 +52,7 @@ _SCRIPT_WRITE = re.compile(
     r"write_text\(|write_bytes\(|(?<!stdout)(?<!stderr)\.write\(|json\.dump\(|\.unlink\(|\.rename\(|\.rmdir\("
     r"|os\.(?:remove|replace|rename|unlink)\(|shutil\.(?:copy\w*|move|rmtree)\("
     r"|open\([^)]*,\s*(?:mode\s*=\s*)?['\"][rbt]*[wax+]")
-_RAW_GODOT = re.compile(r"Godot\.app/Contents/MacOS/Godot|(^|[;&|(]\s*)godot\s")
+_RAW_GODOT = re.compile(r"Godot\.app/Contents/MacOS/Godot|(^|[;&|(]\s*)godot\s|(?i:\bgodot[\w.-]*\.exe)\b")
 # --accept-new-digests is not here: it only adds baselines for scenarios that have none.
 _ACCEPT = re.compile(r"--accept-digests|--accept-test-count|--allow-regression")
 _ACCEPT_WHAT = {"--accept-digests": "accept changed digests", "--accept-test-count": "accept a smaller test count",
