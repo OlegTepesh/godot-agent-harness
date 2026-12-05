@@ -46,7 +46,7 @@ HARNESS_OWNED = (
     "game/harness/harness_perf.gd", "game/harness/harness_io.gd", "game/harness/check_all.gd",
     "game/harness/scenarios/smoke_boot.gd", "game/harness/scenarios/selftest_frozen.gd",
     "game/harness/scenarios/perf_probe.gd",
-    "game/tests/unit/test_rng.gd", "game/tests/unit/test_harness_options.gd",
+    "game/tests/unit/test_harness_options.gd",
 )
 # Project-owned: created only when missing (the project tunes them).
 PROJECT_OWNED = (
@@ -56,6 +56,9 @@ PROJECT_OWNED = (
 # The Godot reference: the harness section between the markers is replaced, the project's pitfalls below
 # it are kept (merge_reference).
 REFERENCE = "docs/godot47.md"
+# Rng and its test come together and only into a project without an Rng (install_rng): a project's Rng is its
+# own, and replacing it would change every digest.
+RNG_TEST = "game/tests/unit/test_rng.gd"
 
 
 def norm(godot_dir: str) -> str:
@@ -209,7 +212,8 @@ def install_rng(target: Path, godot_dir: str) -> str:
             return f"NOT installed: class_name Rng already exists in {script.relative_to(target)} — set it as rng_owner"
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(TEMPLATE / TEMPLATE_GODOT / "src/core/rng.gd", dest)
-    return "created"
+    test = copy_entry(RNG_TEST, target, godot_dir, overwrite=False)
+    return "created" + (f", with its test {test}" if test else "")
 
 
 def install(target: Path, godot_dir: str) -> list[str]:
