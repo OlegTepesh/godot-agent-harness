@@ -306,6 +306,7 @@ class Configuration(ProjectCase):
         self.assertIn("Ratchet", reason(project.write_tool("tools/scenarios.json", ProtectedFiles.WEAKER)))
 
 
+@unittest.skipUnless((ROOT / "harness.py").exists(), "the installer lives in the godot-agent-harness template only")
 class Installer(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

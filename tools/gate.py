@@ -357,7 +357,8 @@ def step_scenarios(accept_digests: str = "") -> Step:
         write_json(DIGESTS, digests)
     if changes:
         journal_gate_change("`tools/baselines/digests.json` — prototype: digests accepted by the gate",
-                            "The same seed now behaves differently (balance, rules or a regression):\n\n"
+                            "A new reference, or the same seed behaving differently now (balance, rules or a "
+                            "regression):\n\n"
                             + "\n".join(f"- {change}" for change in changes))
     step.info = f"{runs} runs" + (f", {len(changes)} digest(s) accepted and journaled" if changes else "")
     return step
