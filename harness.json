@@ -1,12 +1,16 @@
 {
-  "_comment": "Project settings of godot-agent-harness. Paths are relative to the repository root unless noted. Changing this file is a gate change (guard.py asks the human). mode: \"prototype\" — the gate accepts changed digests, fewer tests and edits of non-core gate files by itself and journals them in docs/gate-changes.md; \"production\" — those are the reviewer's or the human's. Switching is the human's call: docs/harness.md, \"Modes\".",
-  "harness_version": "1.8.0",
+  "_comment": "Project settings of godot-agent-harness. Paths are relative to the repository root unless noted. Changing this file is a gate change (guard.py asks the human). mode: \"prototype\" — the gate accepts changed digests, fewer tests and edits of non-core gate files by itself and journals them in docs/gate-changes.md; \"production\" — those are the reviewer's or the human's. Switching is the human's call: docs/harness.md, \"Modes\". autonomy: \"ask\" — Claude Code asks for permission as its mode says; \"full\" — harness.py install lets shell commands and edits inside the project run without a prompt (guard.py and the gate still judge them): docs/harness.md, \"Autonomy\".",
+  "harness_version": "1.9.0",
   "mode": "prototype",
+  "autonomy": "ask",
   "godot_dir": "game",
   "godot_bin": "",
   "game_code_dir": "src",
   "rng_owner": "src/core/rng.gd",
-  "heavy_dirs": ["art", "game/assets"],
+  "heavy_dirs": [
+    "art",
+    "game/assets"
+  ],
   "max_commit_mb": 5,
   "load_scenario": "perf_probe",
   "gate_reviewer": "codex",

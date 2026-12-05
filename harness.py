@@ -61,6 +61,10 @@ PROJECT_OWNED = (
 # it are kept (merge_reference).
 REFERENCE = "docs/godot47.md"
 MODES = ("prototype", "production")
+AUTONOMY = ("ask", "full")
+# What "autonomy": "full" adds to permissions.allow in .claude/settings.json: any shell command and any file edit
+# inside the project run without a permission prompt. The PreToolUse hook (guard.py) still judges every one of them.
+AUTONOMY_ALLOW = ("Bash", "Edit(./**)")
 # Rng and its test come together and only into a project without an Rng (install_rng): a project's Rng is its
 # own, and replacing it would change every digest.
 RNG_TEST = "game/tests/unit/test_rng.gd"
@@ -156,10 +160,31 @@ def merge_reference(dest: Path, template_text: str) -> str:
         f"; {len(moved)} lines moved to the project's pitfalls — check them" if moved else "")
 
 
-def merge_settings(dest: Path) -> str:
+def autonomy_note(config: dict) -> tuple[str | None, str]:
+    """(the autonomy to apply or None when the key is not one, a note for the human). A missing key is "ask"."""
+    autonomy = config.get("autonomy", "ask")
+    if not isinstance(autonomy, str) or autonomy not in AUTONOMY:
+        return None, (f"! autonomy: {json.dumps(autonomy, ensure_ascii=False)} is unknown; the permissions in "
+                      ".claude/settings.json are left as they are until you set \"ask\" or \"full\" in harness.json")
+    if autonomy == "full":
+        return autonomy, ("autonomy: full — shell commands and edits inside the project run without a permission "
+                          "prompt; guard.py and the gate still judge them (docs/harness.md, \"Autonomy\")")
+    return autonomy, "autonomy: ask — Claude Code asks as its permission mode says"
+
+
+def apply_autonomy(permissions: dict, autonomy: str | None) -> None:
+    """Put the rules of "full" into permissions.allow, or take them out for "ask". None leaves them alone."""
+    if autonomy is None:
+        return
+    allow = [rule for rule in permissions.get("allow", []) if rule not in AUTONOMY_ALLOW]
+    permissions["allow"] = ([*AUTONOMY_ALLOW] if autonomy == "full" else []) + allow
+
+
+def merge_settings(dest: Path, autonomy: str | None = "ask") -> str:
     template = json.loads((TEMPLATE / ".claude/settings.json").read_text(encoding="utf-8"))
     if not dest.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
+        apply_autonomy(template["permissions"], autonomy)
         dest.write_text(json.dumps(template, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return "created"
     current = json.loads(dest.read_text(encoding="utf-8"))
@@ -181,6 +206,7 @@ def merge_settings(dest: Path) -> str:
     for kind, rules in template["permissions"].items():
         merged = permissions.setdefault(kind, [])
         merged.extend(rule for rule in rules if rule not in merged)
+    apply_autonomy(permissions, autonomy)
     current.setdefault("subagentPromptCacheTtl", template["subagentPromptCacheTtl"])
     dest.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return "merged"
@@ -254,7 +280,9 @@ def install(target: Path, godot_dir: str) -> list[str]:
     report.append(f"CLAUDE.md: {merge_marked(target / 'CLAUDE.md', claude, ('@AGENTS.md', '@docs/flow.md'))}")
     reference = (TEMPLATE / REFERENCE).read_text(encoding="utf-8")
     report.append(f"{REFERENCE}: {merge_reference(target / REFERENCE, reference)}")
-    report.append(f".claude/settings.json: {merge_settings(target / '.claude/settings.json')}")
+    autonomy, note = autonomy_note(json.loads((target / "harness.json").read_text(encoding="utf-8")))
+    report.append(f".claude/settings.json: {merge_settings(target / '.claude/settings.json', autonomy)}")
+    report.append(note)
     return report
 
 

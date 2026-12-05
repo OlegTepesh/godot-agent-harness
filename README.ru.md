@@ -116,6 +116,10 @@ Diffs and reasons: artifacts/gate/pending.md. Answer "+ 1" (approve), "- 1" (rej
 
 Переключает режим человек, правкой `harness.json`. Перед релизом: прочитать журнал, поставить `"mode": "production"`, принять сегодняшние дайджесты и базовую линию перфа, включить ревьюера — [docs/harness.md](docs/harness.md#switching-to-production).
 
+## Сессии без присмотра
+
+`"autonomy": "full"` в `harness.json`, затем `python3 harness.py install <repo>`: команды в шелле и правки файлов внутри проекта перестают спрашивать разрешение, и долгая сессия не встаёт ночью на вопросе. Гейт, Stop-хук и `guard.py` судят так же, как раньше; `git push` и правки за пределами проекта по-прежнему спрашивают. По умолчанию — `"ask"`. Чем за это платите и как устроено — [docs/harness.md](docs/harness.md#autonomy).
+
 ## Быстрый старт
 
 ```bash

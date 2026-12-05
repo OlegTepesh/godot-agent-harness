@@ -157,6 +157,25 @@ Back to prototype — the same edit of `harness.json`, nothing more.
 
 **What the hook cannot see.** The protection from Bash reads the command, not what it will do: a script the agent writes and then runs (`python3 my_tool.py`) can still write a gate file. The git pre-commit gate stands behind it, and every tools/*.py, new ones included, is the core in prototype; in production a new `tools/*.py` is not protected, as in 1.7.2. There is no helper command: the steps are a few commands, the human runs most of them anyway, and a script that edits `harness.json` and accepts baselines would itself be the human's decision.
 
+## Autonomy
+
+`"autonomy"` in `harness.json`: `"ask"` (the default) or `"full"`. It is about Claude Code's permission prompts, not about the gate: the checks, the Stop hook and `guard.py` are the same in both.
+
+| | ask | full |
+|---|---|---|
+| A shell command outside `tools/py tools/*` and the listed git commands | Claude Code asks, as its permission mode says | runs without a prompt (`Bash` in `permissions.allow`) |
+| An edit of a file inside the project | asks, unless the session runs in `acceptEdits` | runs without a prompt (`Edit(./**)`) |
+| An edit of a file outside the project | asks | asks |
+| `git push` | asks | asks (`permissions.ask` wins over `allow`) |
+| Protected files, `--no-verify`, Godot around `tools/`, writes to `artifacts/gate/` | `guard.py` denies or queues | `guard.py` denies or queues — a hook's denial wins over an allow rule |
+| A decision that is the human's | the queue (`human_decisions`) | the queue |
+
+- **Why it exists.** An unattended session stops at the first prompt nobody answers. With `"full"` it does not ask; what keeps it honest is the same as before — the hook and the gate.
+- **What you give up.** Nobody looks at a shell command before it runs. `guard.py` knows the harness's own boundary (the gate, the hooks, the baselines); it does not know that `rm -rf` of a sibling folder or a `curl` to the network is unwanted. Use `"full"` on a machine and in a repository where that is acceptable.
+- **How to switch.** Edit `harness.json` and run `python3 harness.py install <repo>`: the installer puts the two rules into `.claude/settings.json` or takes them out, and prints which. Both files are the human's (the core), so an agent cannot grant itself this. Restart Claude Code in the project afterwards.
+- A project without the key is `"ask"`; a new project (`harness.py new`) starts with `"ask"`. An unknown value changes no permission and is reported by the installer.
+- Claude Code reads project permissions only after the folder's trust dialog was accepted once, in an interactive session.
+
 ## Components
 
 ### The gate — `tools/gate.py`

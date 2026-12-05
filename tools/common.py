@@ -41,6 +41,10 @@ _DEFAULTS: dict[str, Any] = {
     # same checks, but changed digests, fewer tests and edits of protected files outside CORE are accepted by the
     # harness itself and journaled. A harness.json without the key is production.
     "mode": "production",
+    # "ask" — Claude Code asks for permission as its permission mode says; "full" — `harness.py install` puts the
+    # allow rules into .claude/settings.json, so shell commands and edits inside the project run without a prompt.
+    # Nothing in tools/ reads it to decide anything: guard.py and the gate judge the same in both.
+    "autonomy": "ask",
 }
 MODES = ("prototype", "production")
 
@@ -68,6 +72,7 @@ HEAVY_DIRS: tuple[str, ...] = tuple(CONFIG["heavy_dirs"])
 MAX_COMMIT_MB: float = float(CONFIG["max_commit_mb"])
 LOAD_SCENARIO: str = CONFIG["load_scenario"]  # the project's load scenario; perf_probe until it has one
 GATE_REVIEWER: str = CONFIG["gate_reviewer"]
+AUTONOMY: str = str(CONFIG["autonomy"])
 GODOT_BIN = os.environ.get("GODOT_BIN") or CONFIG["godot_bin"] or _default_godot_bin()
 
 

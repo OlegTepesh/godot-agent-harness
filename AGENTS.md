@@ -15,6 +15,10 @@ Project documents: <concept — PROJECT.md, graphics — …>.
 - **production:** every gate change is the gate reviewer's or the human's; `docs/flow.md` applies in full.
 - The mode is the human's. Fewer tests and changed digests are accepted for code thrown away on purpose, never to get past a red gate.
 
+## Autonomy
+
+`harness.json` → `autonomy`: `ask` or `full` (`docs/harness.md`, "Autonomy"). With `full` shell commands and edits inside the project run without a permission prompt. Nothing else changes: the hook denies what it denied, the gate is the same, the human's decisions still go to the queue. Do not treat the missing prompt as approval of a risky command: outside the project, destructive, or reaching the network — do it only when the task needs it. The setting is the human's.
+
 ## Stack
 
 - Godot 4.7.1 without .NET, strict GDScript. Godot runs only through `tools/`: they hold the timeout, the queue and the log parsing.

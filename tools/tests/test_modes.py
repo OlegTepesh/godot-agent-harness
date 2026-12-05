@@ -563,6 +563,48 @@ class Installer(unittest.TestCase):
         self.assertEqual(json.loads((target / "harness.json").read_text(encoding="utf-8"))["mode"], "prototype")
         self.assertIn("Mode: prototype", run.stdout)
 
+    def settings(self, autonomy: object, before: dict | None = None) -> tuple[str, list[str]]:
+        """(the installer's note, permissions.allow after merge_settings) for a harness.json with this autonomy."""
+        path = self.dir / ".claude/settings.json"
+        if before is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(before), encoding="utf-8")
+        applied, note = self.harness.autonomy_note({} if autonomy is ... else {"autonomy": autonomy})
+        self.harness.merge_settings(path, applied)
+        return note, json.loads(path.read_text(encoding="utf-8"))["permissions"]["allow"]
+
+    def test_full_autonomy_allows_shell_and_project_edits_and_ask_takes_them_back(self) -> None:
+        rules = list(self.harness.AUTONOMY_ALLOW)
+        note, allow = self.settings("full")
+        self.assertEqual(allow[:len(rules)], rules)
+        self.assertIn("Bash(tools/py tools/*)", allow)
+        self.assertTrue(note.startswith("autonomy: full"), note)
+        note, allow = self.settings("full")  # a second install does not repeat the rules
+        self.assertEqual([rule for rule in allow if rule in rules], rules)
+        note, allow = self.settings("ask")
+        self.assertFalse(set(rules) & set(allow), allow)
+        self.assertIn("Bash(tools/py tools/*)", allow)
+        self.assertTrue(note.startswith("autonomy: ask"), note)
+
+    def test_a_project_without_the_key_is_asked(self) -> None:
+        note, allow = self.settings(...)
+        self.assertFalse(set(self.harness.AUTONOMY_ALLOW) & set(allow), allow)
+        self.assertTrue(note.startswith("autonomy: ask"), note)
+
+    def test_an_unknown_autonomy_is_reported_and_changes_no_permission(self) -> None:
+        own = {"hooks": {}, "permissions": {"allow": ["Bash", "Bash(make *)"]}}
+        for value in ("yolo", None, True):
+            note, allow = self.settings(value, before=own)
+            self.assertTrue(note.startswith("! autonomy: ") and "unknown" in note, note)
+            self.assertEqual(allow[:2], ["Bash", "Bash(make *)"], value)  # the project's own rules, untouched
+
+    def test_the_guard_judges_the_same_under_full_autonomy(self) -> None:
+        """autonomy is a permission setting, not a mode: no script in tools/ may branch on it."""
+        for script in (ROOT / "tools").glob("*.py"):
+            if script.name in ("common.py", "harness_setup.py"):  # the default and the setup report
+                continue
+            self.assertNotIn("AUTONOMY", script.read_text(encoding="utf-8"), script.name)
+
 
 class PortableLock(ProjectCase):
     def test_a_second_godot_run_waits_for_the_first(self) -> None:

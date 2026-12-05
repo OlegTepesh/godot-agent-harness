@@ -116,6 +116,10 @@ It is proven on a real game: a survivors-like with a horde of up to 1000 enemies
 
 Switching is yours, an edit of `harness.json`. Before a release: read the journal, set `"mode": "production"`, accept today's digests and the perf baseline, turn the reviewer on — [docs/harness.md](docs/harness.md#switching-to-production).
 
+## Unattended sessions
+
+`"autonomy": "full"` in `harness.json`, then `python3 harness.py install <repo>`: shell commands and edits inside the project stop asking for permission, so a long session does not hang on a prompt overnight. The gate, the Stop hook and `guard.py` judge exactly as before; `git push` and edits outside the project still ask. The default is `"ask"`. What you give up and how it works — [docs/harness.md](docs/harness.md#autonomy).
+
 ## Quick start
 
 ```bash

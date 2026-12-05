@@ -19,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from common import CONFIG_ERROR, GAME, GODOT_BIN, HEAVY_DIRS, MODE, ROOT, TOOLS, in_godot, mark_godot_ignored
+from common import AUTONOMY, CONFIG_ERROR, GAME, GODOT_BIN, HEAVY_DIRS, MODE, ROOT, TOOLS, in_godot, mark_godot_ignored
 
 AUTOLOAD_VALUE = '"*res://harness/harness.gd"'
 GDUNIT_PLUGIN = "res://addons/gdUnit4/plugin.cfg"
@@ -203,6 +203,7 @@ def main() -> int:
         say("✗", CONFIG_ERROR)
     else:
         say("✓", f"mode: {MODE} (harness.json; docs/harness.md, \"Modes\")")
+    say("✓", f"autonomy: {AUTONOMY} (harness.json; `harness.py install` applies it to .claude/settings.json)")
     if not check_godot():
         return 3
     if not args.no_venv:
