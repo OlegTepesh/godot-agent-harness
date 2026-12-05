@@ -268,27 +268,45 @@ def _spawn(command: list[str], timeout: float) -> tuple[str, int | None, bool]:
     try:
         output, _ = process.communicate(timeout=timeout)
         return output, process.returncode, False
-    except subprocess.TimeoutExpired:
-        _kill_tree(process)
+    except subprocess.TimeoutExpired as first:
+        note = _kill_tree(process)
         if not WINDOWS:
             output, _ = process.communicate()
             return output or "", None, True
         try:  # a survivor still holding the pipe must not hang the gate
             output, _ = process.communicate(timeout=30)
-        except subprocess.TimeoutExpired:
-            output = ""
-        return output or "", None, True
+        except subprocess.TimeoutExpired as second:
+            output = _partial(second) or _partial(first)
+            note += ("\n[harness] after the kill something still held Godot's output open for 30 s; the output "
+                     "above is partial and a child process may still be running")
+        return (output or "") + note, None, True
 
 
-def _kill_tree(process: subprocess.Popen) -> None:
+def _partial(timeout: subprocess.TimeoutExpired) -> str:
+    """What a timed-out communicate() had read, when it says (bytes or text, depending on the platform)."""
+    data = timeout.output
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data or ""
+
+
+def _kill_tree(process: subprocess.Popen) -> str:
+    """Kill Godot and what it started; a note for the log when Windows could not confirm the tree is gone."""
     if not WINDOWS:
         os.killpg(process.pid, signal.SIGKILL)
-        return
-    try:  # Windows has no process groups to signal: taskkill /T takes the children too
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        pass
+        return ""
+    # Windows has no process group to signal: taskkill /T kills the tree. If it fails, the children of Godot may
+    # survive (there is no Job Object here); process.kill() reaches the parent only. Not verified on Windows.
+    note = ""
+    try:
+        killed = subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, text=True,
+                                timeout=30)
+        if killed.returncode != 0:
+            note = f"\n[harness] taskkill /T failed ({(killed.stderr or killed.stdout).strip()[:200]}): children may survive"
+    except (OSError, subprocess.SubprocessError) as error:
+        note = f"\n[harness] taskkill /T did not run ({error}): children may survive"
     process.kill()
+    return note
 
 
 def main() -> int:
