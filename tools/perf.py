@@ -219,12 +219,16 @@ def main() -> int:
         if regression and not args.allow_regression:
             print("Baseline NOT updated: this is a regression. Only the human may accept worse (--allow-regression).")
             return 1
+        if regression and PROTOTYPE:  # the journal first: an accepted regression is never unaudited
+            try:
+                journal_gate_change(f"`{rel(baseline_file)}` — prototype: a perf regression accepted as the baseline",
+                                    "\n".join(f"- {note}" for note in notes) or "- worse than the previous baseline")
+            except OSError as error:
+                print(f"Baseline NOT updated: the journal docs/gate-changes.md cannot be written ({error}).")
+                return 1
         write_json(baseline_file, {"machine": machine_id(), "scenario": args.scenario, "steps": current,
                                    "time": datetime.now().isoformat(timespec="seconds")})
         print(f"Baseline saved: {rel(baseline_file)}")
-        if regression and PROTOTYPE:
-            journal_gate_change(f"`{rel(baseline_file)}` — prototype: a perf regression accepted as the baseline",
-                                "\n".join(f"- {note}" for note in notes) or "- worse than the previous baseline")
         return 0
     print(f"RESULT: {'OK' if verdict == 'ok' else 'BAD'}")
     return 0 if verdict == "ok" else 1

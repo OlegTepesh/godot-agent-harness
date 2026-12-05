@@ -14,6 +14,40 @@ import unittest
 from test_modes import Project, ProjectCase, reason, verdict
 
 MODES = ("prototype", "production")
+FAKE_GODOT = """
+    import json, sys
+    import gate, godot
+
+    COUNTS = {counts}  # tests per suite label; a missing label crashes before the JUnit report
+
+    def fake_run(args, kind, timeout, **kw):
+        output = "CHECK_ALL DONE files=1 failed=0\\n" if kind == "check" else ""
+        label = kind.removeprefix("tests-")
+        if kind.startswith("tests-") and label in COUNTS:
+            report = gate.ARTIFACTS / "tests" / label / "run" / "results.xml"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            cases = "".join(f'<testcase classname="t" name="t{{i}}"/>' for i in range(COUNTS[label]))
+            report.write_text(f"<testsuites><testsuite>{{cases}}</testsuite></testsuites>")
+        log = gate.ARTIFACTS / "logs" / f"{{kind}}.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(output)
+        return godot.RunResult(kind, "ok", 0, [], log, 0.1, output)
+
+    gate.godot.run = fake_run
+    gate.step_scenarios = lambda accept_digests="": gate.Step("scenarios", True, info="scenarios")
+    gate.step_window_smoke = lambda: gate.Step("window", True, info="window")
+    gate.step_self_test = lambda: gate.Step("self-test", True, info="self-test")
+    sys.argv = ["gate.py", *{argv}]
+    code = gate.main()
+    print(json.dumps({{"code": code, "counts": gate.read_json(gate.TEST_COUNTS, {{}})}}))
+"""
+
+
+def gate_cli(project: Project, argv: list[str], counts: dict[str, int]) -> dict:
+    """gate.py's main() with its arguments, Godot replaced by a stand-in that reports `counts` tests per suite."""
+    return project.python(FAKE_GODOT.format(counts=counts, argv=argv))
+
+
 class LaunchChain(ProjectCase):
     def test_the_launch_chain_is_protected_in_both_modes(self) -> None:
         for mode in MODES:
@@ -89,7 +123,61 @@ class ProjectGodotThroughBash(ProjectCase):
             self.assertIn("Ratchet", reason(project.bash("git checkout game/project.godot")), mode)
 
 
+class TestCountCli(ProjectCase):
+    def project_with_counts(self, mode: str) -> Project:
+        project = self.project(mode)
+        project.write("tools/baselines/test_counts.json", {"unit": 10, "all": 12})
+        return project
+
+    def test_prototype_accept_keeps_the_baseline_of_a_suite_that_did_not_finish(self) -> None:
+        project = self.project_with_counts("prototype")
+        out = gate_cli(project, ["--accept-test-count"], {"unit": 7})  # "all" crashes before its report
+        self.assertEqual(out["code"], 1)
+        self.assertEqual(out["counts"], {"unit": 7, "all": 12})
+        self.assertIn("tests:unit: 10 → 7", project.journal())
+        self.assertNotIn("tests:all", project.journal())
+
+    def test_prototype_fast_with_a_crashed_suite_changes_nothing(self) -> None:
+        project = self.project_with_counts("prototype")
+        out = gate_cli(project, ["--fast"], {})
+        self.assertEqual(out["code"], 1)
+        self.assertEqual(out["counts"], {"unit": 10, "all": 12})
+        self.assertEqual(project.journal(), "")
+
+    def test_prototype_fast_accepts_and_journals_fewer_tests(self) -> None:
+        project = self.project_with_counts("prototype")
+        out = gate_cli(project, ["--fast"], {"unit": 7})
+        self.assertEqual((out["code"], out["counts"]), (0, {"unit": 7, "all": 12}))
+        self.assertIn("tests:unit: 10 → 7", project.journal())
+
+    def test_production_fast_with_fewer_tests_is_red(self) -> None:
+        project = self.project_with_counts("production")
+        out = gate_cli(project, ["--fast"], {"unit": 7})
+        self.assertEqual((out["code"], out["counts"]), (1, {"unit": 10, "all": 12}))
+
+    def test_production_accept_keeps_the_baseline_of_a_suite_that_did_not_finish(self) -> None:
+        # 1.7.2 cleared every count first, so "all" was lost; the human's accept means "fewer tests", not that
+        project = self.project_with_counts("production")
+        out = gate_cli(project, ["--accept-test-count"], {"unit": 7})
+        self.assertEqual(out["counts"], {"unit": 7, "all": 12})
+        self.assertEqual(project.journal(), "")
+
+
 class Journal(ProjectCase):
+    def test_an_unwritable_journal_keeps_the_old_baseline_and_the_gate_red(self) -> None:
+        project = self.project("prototype")
+        (project.dir / "docs" / "gate-changes.md").mkdir(parents=True)  # a directory: every write fails
+        out = project.python("""
+            import json, gate
+            from types import SimpleNamespace
+            gate.run_scenario = lambda name, seed, args, **kw: (SimpleNamespace(ok=True), {"digest": "new"}, [])
+            step = gate.step_scenarios()
+            print(json.dumps({"ok": step.ok, "lines": step.lines}))
+        """)
+        self.assertFalse(out["ok"])
+        self.assertIn("journal", out["lines"][-1])
+        self.assertEqual(json.loads(project.read("tools/baselines/digests.json")), {"probe@1": "old"})
+
     def test_entries_are_appended(self) -> None:
         project = self.project("prototype")
         project.write("docs/gate-changes.md", "# Gate changes\n\nAn entry written before.\n")

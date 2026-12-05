@@ -9,7 +9,8 @@
   tools/py tools/gate.py --accept-digests    store current scenario digests as reference (human confirms)
   tools/py tools/gate.py --accept-new-digests  store digests only where a scenario has none yet; a changed
                                              one stays red (only tightens the gate: no human needed)
-  tools/py tools/gate.py --accept-test-count accept a smaller number of tests (human confirms)
+  tools/py tools/gate.py --accept-test-count accept a smaller number of tests (human confirms): a suite that passes
+                                             takes its new count, a failed or unrun one keeps its old count
 
 harness.json "mode": "production" — a changed digest and fewer tests are red until the human accepts them;
 "prototype" — the same checks, but the gate accepts a changed or missing digest and fewer tests by itself and
@@ -272,15 +273,27 @@ def step_tests(targets: list[str], label: str, game: Path = GAME, check_count: b
     return step
 
 
+# --accept-test-count: a suite that passed with fewer tests takes its new count. A suite that failed, crashed or
+# did not run keeps the count it had (step_tests reaches _check_test_count only for a green suite).
+_accept_fewer_tests = False
+
+
 def _check_test_count(step: Step, label: str, total: int) -> Step:
     counts = read_json(TEST_COUNTS, {})
     known = counts.get(label, 0)
-    if total < known and PROTOTYPE:  # a prototype throws code away: accepted, but never silently
+    if total < known and (PROTOTYPE or _accept_fewer_tests):
+        if PROTOTYPE:  # a prototype throws code away: accepted, but never silently — the journal comes first
+            try:
+                journal_gate_change("`tools/baselines/test_counts.json` — prototype: fewer tests, accepted by the gate",
+                                    f"tests:{label}: {known} → {total}.")
+            except OSError as error:
+                step.ok = False
+                step.lines.insert(0, f"fewer tests: {known} before, {total} now, and the journal docs/gate-changes.md "
+                                     f"cannot be written ({error}) — the drop is not accepted")
+                return step
+            step.info += f" ({known - total} fewer: accepted, journaled)"
         counts[label] = total
         write_json(TEST_COUNTS, counts)
-        journal_gate_change("`tools/baselines/test_counts.json` — prototype: fewer tests, accepted by the gate",
-                            f"tests:{label}: {known} → {total}.")
-        step.info += f" ({known - total} fewer: accepted, journaled)"
     elif total < known:
         step.ok = False
         step.lines.insert(0, f"fewer tests: {known} before, {total} now. A suite went missing? If the tests "
@@ -356,13 +369,20 @@ def step_scenarios(accept_digests: str = "") -> Step:
                     step.lines.append(problem)
                 if change:
                     changes.append(change)
+    if changes:  # the journal first: an accepted change is never unaudited
+        try:
+            journal_gate_change("`tools/baselines/digests.json` — prototype: digests accepted by the gate",
+                                "A new reference, or the same seed behaving differently now (balance, rules or a "
+                                "regression):\n\n"
+                                + "\n".join(f"- {change}" for change in changes))
+        except OSError as error:
+            step.ok = False
+            step.lines.append(f"docs/gate-changes.md: the journal cannot be written ({error}) — "
+                              f"{len(changes)} digest change(s) not accepted")
+            step.info = f"{runs} runs"
+            return step
     if accept_digests or changes:
         write_json(DIGESTS, digests)
-    if changes:
-        journal_gate_change("`tools/baselines/digests.json` — prototype: digests accepted by the gate",
-                            "A new reference, or the same seed behaving differently now (balance, rules or a "
-                            "regression):\n\n"
-                            + "\n".join(f"- {change}" for change in changes))
     step.info = f"{runs} runs" + (f", {len(changes)} digest(s) accepted and journaled" if changes else "")
     return step
 
@@ -523,6 +543,7 @@ def _stop_hook(result: GateResult, payload: dict) -> int:
 
 
 def main() -> int:
+    global _accept_fewer_tests
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fast", action="store_true")
@@ -545,7 +566,7 @@ def main() -> int:
                     if getattr(options, n.replace("-", "_")))
         result = GateResult(name, [Step("config", False, [CONFIG_ERROR], infra=True)], 0.0)
     elif options.accept_test_count:
-        write_json(TEST_COUNTS, {})
+        _accept_fewer_tests = True
         result = run_full()
     elif options.fast:
         result = run_fast(use_cache=not options.no_cache)
