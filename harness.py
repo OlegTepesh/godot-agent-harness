@@ -210,11 +210,12 @@ def write_config(target: Path, godot_dir: str) -> tuple[str, str]:
 
 
 def mode_kept_or_set(config: dict) -> str:
-    """An installed project keeps its mode; without one it gets "production" — the gate it had — and is told."""
-    mode = config.get("mode")
-    if mode in MODES:
-        return f"mode: {mode} (kept)"
-    if mode is not None:
+    """An installed project keeps its mode; without the key it gets "production" — the gate it had — and is told.
+    A key that is there but not a mode (null included) is a configuration error the gate reports: left as it is."""
+    if "mode" in config:
+        mode = config["mode"]
+        if isinstance(mode, str) and mode in MODES:
+            return f"mode: {mode} (kept)"
         return (f"! mode: {json.dumps(mode, ensure_ascii=False)} is unknown and left as it is: the gate is red until "
                 "you set \"prototype\" or \"production\" in harness.json")
     config["mode"] = "production"

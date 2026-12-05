@@ -422,6 +422,13 @@ class Configuration(ProjectCase):
         self.assertEqual(project.python("import common, json; print(json.dumps([common.MODE, common.CONFIG_ERROR]))"),
                          ["production", ""])
 
+    def test_a_null_mode_is_a_red_gate(self) -> None:
+        project = self.project(None)
+        run = subprocess.run([sys.executable, str(project.dir / "tools" / "gate.py"), "--fast"], cwd=project.dir,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertIn('unknown "mode" null', run.stdout)
+
     def test_unknown_mode_is_a_red_gate_with_production_rules(self) -> None:
         project = self.project("fast")
         answer = project.write_tool("tools/scenarios.json", ProtectedFiles.WEAKER)
@@ -538,9 +545,10 @@ class Installer(unittest.TestCase):
             self.assertEqual(note, f"mode: {mode} (kept)")
 
     def test_an_unknown_mode_is_left_and_reported(self) -> None:
-        note, config = self.config({"mode": "fast"})
-        self.assertEqual(config["mode"], "fast")
-        self.assertIn("unknown", note)
+        for mode in ("fast", None, 1):  # an explicit null is not a missing key
+            note, config = self.config({"mode": mode})
+            self.assertEqual(config["mode"], mode)
+            self.assertTrue(note.startswith("! mode: ") and "unknown" in note, note)
 
     def test_a_repository_without_harness_json_gets_production(self) -> None:
         note, config = self.config(None)
