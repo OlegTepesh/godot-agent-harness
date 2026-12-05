@@ -33,13 +33,18 @@ NO_MODE = object()
 
 
 class Project:
-    """A throwaway project with this harness's tools and harness.json in the given mode."""
+    """A throwaway project with this harness's tools (or the given scripts: name → text) and harness.json in the
+    given mode."""
 
-    def __init__(self, mode: Any, gate: str = "ok") -> None:
+    def __init__(self, mode: Any, gate: str = "ok", scripts: dict[str, str] | None = None) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="harness-mode-")).resolve()
         (self.dir / "tools").mkdir()
-        for script in TOOLS.glob("*.py"):
-            shutil.copy2(script, self.dir / "tools" / script.name)
+        if scripts is None:
+            for script in TOOLS.glob("*.py"):
+                shutil.copy2(script, self.dir / "tools" / script.name)
+        else:
+            for name, text in scripts.items():
+                (self.dir / "tools" / name).write_text(text, encoding="utf-8")
         shutil.copy2(TOOLS / "log_allowlist.txt", self.dir / "tools" / "log_allowlist.txt")
         config = {"gate_reviewer": "off", "human_decisions": "defer"}
         if mode is not NO_MODE:
@@ -89,6 +94,10 @@ class Project:
     def edit(self, path: str, old: str, new: str) -> dict | None:
         return self.hook("Edit", {"file_path": str(self.dir / path), "old_string": old, "new_string": new})
 
+    def multi_edit(self, path: str, *pairs: tuple[str, str]) -> dict | None:
+        edits = [{"old_string": old, "new_string": new} for old, new in pairs]
+        return self.hook("MultiEdit", {"file_path": str(self.dir / path), "edits": edits})
+
     def write_tool(self, path: str, data: Any) -> dict | None:
         content = data if isinstance(data, str) else json.dumps(data, indent=2) + "\n"
         return self.hook("Write", {"file_path": str(self.dir / path), "content": content})
@@ -110,8 +119,8 @@ def reason(answer: dict | None) -> str:
 
 
 class ProjectCase(unittest.TestCase):
-    def project(self, mode: Any, gate: str = "ok") -> Project:
-        project = Project(mode, gate)
+    def project(self, mode: Any, gate: str = "ok", scripts: dict[str, str] | None = None) -> Project:
+        project = Project(mode, gate, scripts)
         self.addCleanup(project.close)
         return project
 
@@ -166,12 +175,75 @@ class Digests(ProjectCase):
         self.assertTrue(self.scenarios(project)["ok"])
         self.assertIn("`probe@1`: none → new", project.journal())
 
+    def test_an_empty_digest_is_red_in_both_modes(self) -> None:
+        for mode in ("prototype", "production"):
+            project = self.project(mode)
+            out = self.scenarios(project, digest="")
+            self.assertFalse(out["ok"], mode)
+            self.assertIn("left no digest", out["lines"][0], mode)
+            self.assertEqual(json.loads(project.read("tools/baselines/digests.json")), {"probe@1": "old"}, mode)
+
     def test_production_missing_digest_is_red(self) -> None:
         project = self.project("production")
         project.write("tools/baselines/digests.json", {})
         out = self.scenarios(project)
         self.assertFalse(out["ok"])
         self.assertIn("--accept-new-digests", out["lines"][0])
+
+
+class Summary(ProjectCase):
+    def test_the_summary_line_names_the_mode(self) -> None:
+        code = """
+            import gate, json
+            ok = gate.GateResult("fast", [gate.Step("lint", True, info="lint")], 1.0).report()
+            red = gate.GateResult("full", [gate.Step("lint", False, ["x"], "lint")], 1.0).report()
+            print(json.dumps([ok, red.splitlines()[0]]))
+        """
+        self.assertEqual(self.project("production").python(code),
+                         ["GATE OK fast [production]: lint — 1.0 s", "GATE FAIL full [production] — 1.0 s"])
+        self.assertEqual(self.project("prototype").python(code)[0], "GATE OK fast [prototype]: lint — 1.0 s")
+
+    def test_a_mode_switch_invalidates_the_fast_cache(self) -> None:
+        project = self.project("prototype")
+        code = "import gate, json; print(json.dumps(gate.change_fingerprint()))"
+        before = project.python(code)
+        project.write("harness.json", {"mode": "production", "gate_reviewer": "off", "human_decisions": "defer"})
+        self.assertNotEqual(project.python(code), before)
+
+
+class PerfRegression(ProjectCase):
+    @staticmethod
+    def accept_regression(project: Project) -> dict:
+        """perf.py --accept --allow-regression with a stand-in for Godot that measures a regression."""
+        project.write("tools/perf_thresholds.json", {"gate_step": 1000, "regression_pct": 15})
+        return project.python("""
+            import json, sys, perf
+            step = {"p95": 30.0, "gpu_p95": None}
+            perf.run_once = lambda args, index, out_dir: ({"n=1000": step}, [])
+            perf.merge_runs = lambda runs: runs[0]
+            perf.judge = lambda current, baseline, limits: ("fail", ["n=1000: p95 worse by 40%"])
+            perf.table = lambda current, baseline: ""
+            perf.write_json(perf.baseline_path("probe"), {"steps": {"n=1000": {"p95": 20.0}}})
+            sys.argv = ["perf.py", "--scenario", "probe", "--accept", "--allow-regression"]
+            code = perf.main()
+            print(json.dumps({"code": code, "baseline": perf.read_json(perf.baseline_path("probe"), {})["steps"]}))
+        """)
+
+    def test_prototype_journals_an_accepted_regression(self) -> None:
+        project = self.project("prototype")
+        self.assertIsNone(project.bash("tools/py tools/perf.py --accept --allow-regression"))
+        out = self.accept_regression(project)
+        self.assertEqual(out["code"], 0)
+        self.assertEqual(out["baseline"]["n=1000"]["p95"], 30.0)
+        self.assertIn("prototype: a perf regression accepted as the baseline", project.journal())
+        self.assertIn("p95 worse by 40%", project.journal())
+
+    def test_production_regression_is_the_humans(self) -> None:
+        project = self.project("production")
+        self.assertEqual(verdict(project.bash("tools/py tools/perf.py --accept --allow-regression")), "deny")
+        self.assertEqual(project.pending(), ["accept a perf regression (--allow-regression)"])
+        self.assertEqual(self.accept_regression(project)["code"], 0)  # the human ran it: no journal entry
+        self.assertEqual(project.journal(), "")
 
 
 class TestCount(ProjectCase):
@@ -246,28 +318,77 @@ class ProtectedFiles(ProjectCase):
             self.assertIsNone(project.write_tool("tools/scenarios.json", stricter), mode)
             self.assertEqual(project.journal(), "", mode)
 
-    def test_prototype_allowlist_line_that_hides_real_errors_waits_for_the_human(self) -> None:
+    def test_prototype_new_allowlist_lines_wait_for_the_human(self) -> None:
+        # a list of known errors would not do: each of these hides real errors from a search() over the message
+        lines = ("Parse Error  # noisy", "^Assertion failed: ", "Identifier .* not declared  # noisy",
+                 "Division by zero  # a warm-up line", "^(?!Parse|Failed).*  # everything else",
+                 "Shader cache miss for 'toon'  # a warm-up line of the toon shader, harmless")
         project = self.project("prototype")
         last = project.read("tools/log_allowlist.txt").rstrip("\n").splitlines()[-1]
-        broad = project.edit("tools/log_allowlist.txt", last, last + "\nParse Error  # noisy")
-        self.assertEqual(verdict(broad), "deny")
-        self.assertIn("matches the real error", reason(broad))
-        no_reason = project.edit("tools/log_allowlist.txt", last, last + "\nShader cache miss for 'toon'")
-        self.assertEqual(verdict(no_reason), "deny")
-        self.assertIn("no reason", reason(no_reason))
-        narrow = project.edit("tools/log_allowlist.txt", last,
-                              last + "\nShader cache miss for 'toon'  # a warm-up line of the toon shader, harmless")
-        self.assertEqual(verdict(narrow), "allow")
-        self.assertIn("`tools/log_allowlist.txt` — prototype", project.journal())
+        for line in lines:
+            answer = project.edit("tools/log_allowlist.txt", last, last + "\n" + line)
+            self.assertEqual(verdict(answer), "deny", line)
+            self.assertIn("the human decides", reason(answer), line)
+        self.assertEqual(len(project.pending()), len(lines))
+        self.assertEqual(project.journal(), "")
+        project.set_gate("fail")
+        self.assertIn("Ratchet", reason(project.edit("tools/log_allowlist.txt", last, last + "\nAny line  # r")))
 
-    def test_bash_restore_of_a_non_core_file(self) -> None:
-        prototype = self.project("prototype")
-        self.assertIsNone(prototype.bash("git checkout tools/scenarios.json"))
-        self.assertIn("git checkout tools/scenarios.json", prototype.journal())
-        self.assertEqual(verdict(prototype.bash("echo '{}' > tools/scenarios.json")), "deny")  # use Edit/Write
-        production = self.project("production")
-        self.assertEqual(verdict(production.bash("git checkout tools/scenarios.json")), "deny")
-        self.assertEqual(len(production.pending()), 1)
+    def test_prototype_allowlist_removals_and_reasons_pass(self) -> None:
+        project = self.project("prototype", gate="fail")
+        text = project.read("tools/log_allowlist.txt")
+        last = text.rstrip("\n").splitlines()[-1]
+        reworded = last.split("  #", 1)[0] + "  # the GdUnit4 runner's port-0 trick, second line"
+        self.assertEqual(verdict(project.edit("tools/log_allowlist.txt", last, reworded)), "allow")
+        self.assertEqual(verdict(project.edit("tools/log_allowlist.txt", last + "\n", "")), "allow")
+        self.assertIn("`tools/log_allowlist.txt` — prototype", project.journal())
+        self.assertEqual(project.pending(), [])
+
+    def test_prototype_bash_deletes_gate_files_but_never_rewrites_them(self) -> None:
+        project = self.project("prototype")
+        for command in ("rm tools/gate_fixtures/old_example.gd", "git rm -q tools/baselines/digests.json",
+                        "cd tools && rm scenarios.json"):
+            self.assertIsNone(project.bash(command), command)
+            self.assertIn(command, project.journal())
+        for command in ("git checkout tools/scenarios.json", "git checkout main -- tools/log_allowlist.txt",
+                        "mv /tmp/broad.txt tools/log_allowlist.txt", "cp /tmp/old.json tools/scenarios.json",
+                        "echo '{}' > tools/scenarios.json", "rm tools/scenarios.json && echo x > tools/perf.py",
+                        "git restore --source=HEAD~3 tools/baselines/digests.json", "truncate -s 0 tools/scenarios.json"):
+            answer = project.bash(command)
+            self.assertEqual(verdict(answer), "deny", command)
+            self.assertIn("Edit or Write", reason(answer), command)
+        self.assertEqual(project.pending(), [])
+
+    def test_production_bash_restore_needs_the_human(self) -> None:
+        project = self.project("production")
+        self.assertEqual(verdict(project.bash("git checkout tools/scenarios.json")), "deny")
+        self.assertEqual(len(project.pending()), 1)
+
+    def test_prototype_bash_on_core_and_non_core_together_needs_the_human(self) -> None:
+        project = self.project("prototype")
+        self.assertEqual(verdict(project.bash("rm tools/scenarios.json tools/gate.py")), "deny")
+        self.assertEqual(len(project.pending()), 1)
+        self.assertEqual(project.journal(), "")
+
+    def test_prototype_core_includes_every_piece_of_verdict_code(self) -> None:
+        project = self.project("prototype")
+        for path in ("tools/check_file.py", "tools/lint_resources.py", "tools/godot.py", "game/harness/harness.gd",
+                     "game/harness/harness_scenario.gd", "game/harness/check_all.gd", "tools/githooks/pre-commit",
+                     ".claude/settings.json", "docs/gate-changes.md"):
+            self.assertEqual(verdict(project.write_tool(path, "weakened\n")), "deny", path)
+        self.assertEqual(len(project.pending()), 9)
+        self.assertEqual(project.journal(), "")
+
+    def test_multi_edit_follows_the_same_rules(self) -> None:
+        project = self.project("prototype")
+        core = project.multi_edit("tools/gate.py", ("FAST_BUDGET_S = 45.0", "FAST_BUDGET_S = 450.0"),
+                                  ("RELEASE_AFTER_BLOCKS = 4", "RELEASE_AFTER_BLOCKS = 1"))
+        self.assertEqual(verdict(core), "deny")
+        self.assertEqual(project.pending(), ["edit of tools/gate.py"])
+        non_core = project.multi_edit("tools/scenarios.json", ('"digest": true', '"digest": false'),
+                                      ('"scenario": "extra"', '"scenario": "extra_renamed"'))
+        self.assertEqual(verdict(non_core), "allow")
+        self.assertIn("`tools/scenarios.json` — prototype", project.journal())
 
     def test_bash_restore_of_a_core_file_needs_the_human_in_prototype(self) -> None:
         project = self.project("prototype")
@@ -279,12 +400,20 @@ class ProtectedFiles(ProjectCase):
             project = self.project(mode)
             self.assertEqual(verdict(project.bash("python3 harness.py install .")), "deny", mode)
 
-    def test_raw_godot_binary_is_denied_on_every_platform(self) -> None:
-        project = self.project("prototype")
-        for command in ("/Applications/Godot.app/Contents/MacOS/Godot --headless", "godot --headless",
-                        "Godot_v4.7.1-stable_win64.exe --headless --path game"):
+    def test_raw_godot_binary(self) -> None:
+        project = self.project("production")
+        for command in ("/Applications/Godot.app/Contents/MacOS/Godot --headless", "godot --headless"):
             self.assertEqual(verdict(project.bash(command)), "deny", command)
-        self.assertIsNone(project.bash("tools/py tools/godot.py run -- --version"))
+        for command in ("tools/py tools/godot.py run -- --version", "grep -rn godot.exe docs"):
+            self.assertIsNone(project.bash(command), command)
+        # the Windows executable is stopped on Windows only, so macOS and Linux keep the 1.7.2 behaviour
+        matches = project.python("""
+            import guard, json
+            commands = ["Godot_v4.7.1-stable_win64.exe --headless", "cd game && C:/Godot/godot.exe -e",
+                        "grep -rn godot.exe docs", "echo Godot_v4.7.1-stable_win64.exe"]
+            print(json.dumps([bool(guard._RAW_GODOT_EXE.search(c)) for c in commands]))
+        """)
+        self.assertEqual(matches, [True, True, False, False])
 
 
 class Configuration(ProjectCase):
@@ -304,6 +433,78 @@ class Configuration(ProjectCase):
         self.assertIn("GATE INFRA fast [production]", run.stdout)
         self.assertIn('unknown "mode" "fast"', run.stdout)
         self.assertIn("Ratchet", reason(project.write_tool("tools/scenarios.json", ProtectedFiles.WEAKER)))
+
+
+# The last commit that changed tools/ before the modes: the gate and the guard of harness 1.7.2.
+BEFORE_MODES = "7fe1e2b"
+
+
+def scripts_at(revision: str) -> dict[str, str] | None:
+    """tools/*.py of the template at a revision, or None outside the template's git history."""
+    try:
+        names = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "--name-only", revision, "tools/"],
+                               capture_output=True, text=True, timeout=30, check=True).stdout.split()
+        return {Path(name).name: subprocess.run(["git", "-C", str(ROOT), "show", f"{revision}:{name}"],
+                                                capture_output=True, text=True, timeout=30, check=True).stdout
+                for name in names if name.endswith(".py")} or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+@unittest.skipUnless(scripts_at(BEFORE_MODES), "needs the godot-agent-harness template's git history")
+class ProductionIsTheOldGate(ProjectCase):
+    """The production mode answers as harness 1.7.2 did: the same decisions, reasons, queue and gate steps."""
+
+    PROJECT_GODOT = "[debug]\n\ngdscript/warnings/untyped_declaration=2\n"
+    BASH = (
+        "tools/py tools/gate.py --accept-digests", "tools/py tools/gate.py --accept-test-count",
+        "tools/py tools/perf.py --accept --allow-regression", "tools/py tools/gate.py --accept-new-digests",
+        "python3 harness.py install .", "rm tools/scenarios.json", "git checkout tools/gate.py",
+        "mv /tmp/x tools/log_allowlist.txt", "echo '{}' > tools/scenarios.json", "godot --headless",
+        "Godot_v4.7.1-stable_win64.exe --headless", "git commit --no-verify -m x",
+        "git config core.hooksPath /dev/null", "tools/py tools/approvals.py --hook=prompt",
+        "rm tools/gate_fixtures/old.gd && cd tools && git restore scenarios.json",
+    )
+
+    def actions(self, project: Project) -> list[Any]:
+        project.write("game/project.godot", self.PROJECT_GODOT)
+        last = project.read("tools/log_allowlist.txt").rstrip("\n").splitlines()[-1]
+        weaker = {**SCENARIOS, "headless": SCENARIOS["headless"][:1]}
+        stricter = {**SCENARIOS, "headless": SCENARIOS["headless"] + [{"scenario": "new", "seeds": [1], "args": []}]}
+        answers: list[Any] = []
+        for gate in ("ok", "fail"):
+            project.set_gate(gate)
+            answers += [
+                project.write_tool("tools/scenarios.json", weaker),
+                project.write_tool("tools/scenarios.json", stricter),
+                project.edit("tools/gate.py", "FAST_BUDGET_S = 45.0", "FAST_BUDGET_S = 450.0"),
+                project.edit("tools/guard.py", "Silent = allow.", "Silent = allow!"),
+                project.write_tool("harness.json", {"gate_reviewer": "codex"}),
+                project.edit("tools/log_allowlist.txt", last, last + "\nParse Error  # noisy"),
+                project.write_tool("tools/gate_fixtures/new_example.gd", "extends Node\n"),
+                project.write_tool("game/harness/harness.gd", "extends Node\n"),
+                project.edit("game/project.godot", "untyped_declaration=2", "untyped_declaration=1"),
+                project.write_tool("game/src/old.gd", "func f():\n\tyield(get_tree(), \"idle_frame\")\n"),
+            ]
+            answers += [project.bash(command) for command in self.BASH]
+        answers.append(project.pending())
+        answers.append(project.python("""
+            import gate, json
+            from types import SimpleNamespace
+            gate.run_scenario = lambda name, seed, args, **kw: (SimpleNamespace(ok=True), {"digest": "new"}, [])
+            steps = [gate.step_scenarios(), gate._check_test_count(gate.Step("tests:unit", True, info="7 tests"),
+                                                                    "unit", 7)]
+            print(json.dumps([[s.ok, s.lines, s.info] for s in steps]))
+        """))
+        answers.append(project.journal())
+        return answers
+
+    def test_production_answers_as_1_7_2(self) -> None:
+        old = self.actions(self.project("production", scripts=scripts_at(BEFORE_MODES)))
+        new = self.actions(self.project("production"))
+        self.assertEqual(len(old), len(new))
+        for index, (before, after) in enumerate(zip(old, new)):
+            self.assertEqual(after, before, f"action #{index}")
 
 
 @unittest.skipUnless((ROOT / "harness.py").exists(), "the installer lives in the godot-agent-harness template only")

@@ -108,8 +108,9 @@ It is proven on a real game: a survivors-like with a horde of up to 1000 enemies
 |---|---|---|
 | Before a feature | 3–5 lines of intent; `/feature` when you ask | `/feature`: an interview and a spec |
 | Fewer tests, a changed scenario digest | the gate accepts them and journals each in `docs/gate-changes.md` | red until you accept |
-| Edits of gate files (scenarios, thresholds, allowlist, broken examples…) | pass at once, journaled | the gate reviewer (Codex) or you |
-| The core of the protection (guard, gate, linter, hooks, settings, `harness.json`, the journal) | you; closed while the gate is red | you; closed while the gate is red |
+| Edits of gate files (scenarios, thresholds, broken examples, baselines…) | pass at once, the whole diff journaled | the gate reviewer (Codex) or you |
+| A new line in the log allowlist | you | the gate reviewer (Codex) or you |
+| The core of the protection (guard, gate, linter, the scenario harness, hooks, settings, `harness.json`, the journal) | you; closed while the gate is red | the protection, settings and journal — you, the gate's code — the reviewer or you; closed while the gate is red |
 | `/perf-check`, `/capture`, `/review` | when you ask | by the kind of change |
 | The summary line | `GATE OK fast [prototype]: …` | `GATE OK fast [production]: …` |
 

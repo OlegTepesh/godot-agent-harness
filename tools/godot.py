@@ -190,8 +190,10 @@ class _Lock:
 
     def __exit__(self, *_exc: object) -> None:
         if self.handle:
-            _unlock(self.handle)
-            self.handle.close()
+            try:
+                _unlock(self.handle)
+            finally:
+                self.handle.close()
 
 
 def _new_log_path(kind: str) -> Path:
@@ -249,7 +251,8 @@ def run(
 
 
 def _spawn(command: list[str], timeout: float) -> tuple[str, int | None, bool]:
-    # Godot runs in its own process group, so a timeout kills it together with anything it started.
+    # POSIX: Godot gets its own process group, so killpg on a timeout takes whatever it started too. Windows: a new
+    # process group only detaches it from our console; the tree is killed by taskkill /T (_kill_tree).
     group: dict[str, Any] = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True})
     process = subprocess.Popen(
@@ -267,7 +270,13 @@ def _spawn(command: list[str], timeout: float) -> tuple[str, int | None, bool]:
         return output, process.returncode, False
     except subprocess.TimeoutExpired:
         _kill_tree(process)
-        output, _ = process.communicate()
+        if not WINDOWS:
+            output, _ = process.communicate()
+            return output or "", None, True
+        try:  # a survivor still holding the pipe must not hang the gate
+            output, _ = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            output = ""
         return output or "", None, True
 
 

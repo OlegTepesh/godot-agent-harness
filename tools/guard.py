@@ -24,9 +24,10 @@ human gets the usual modal question instead.
 
 The prototype mode (harness.json "mode": "prototype") keeps all of the above for the core of the protection
 (common.CORE) only. An edit of any other protected file passes without the reviewer, whatever the colour of the
-gate, and is journaled in docs/gate-changes.md; so does removing or restoring one through Bash; accepting
-digests, a smaller test count or a perf regression needs no human. One exception: a log_allowlist.txt line that
-would hide a real error (or has no reason) stays the human's — it would blind the check stage of --fast.
+gate, and its whole diff is journaled in docs/gate-changes.md; deleting one through Bash (rm, git rm) passes and
+is journaled; accepting digests, a smaller test count or a perf regression needs no human. Two exceptions stay the
+human's: a line added to log_allowlist.txt (no rule tells a narrow line from one that hides a real error), and
+moving, restoring or overwriting a gate file through Bash (its new content would reach the journal unseen).
 
 Reads the hook JSON on stdin, answers with permissionDecision JSON on stdout. Silent = allow.
 """
@@ -40,8 +41,8 @@ from pathlib import Path
 from typing import Any
 
 from approvals import HOOK_ONLY, command_key, consume, defer, edit_key
-from common import (CONFIG, PROTECTED, PROTOTYPE, ROOT, clipped, gate_is_red, godot3_issues, in_godot, is_core,
-                    is_human_only, is_protected, journal_gate_change, rel)
+from common import (CONFIG, PROTECTED, PROTOTYPE, ROOT, gate_is_red, godot3_issues, in_godot, is_core, is_human_only,
+                    is_protected, journal_gate_change, rel)
 
 PROJECT_FILE = in_godot("project.godot")
 HUMAN_DECISIONS: str = CONFIG.get("human_decisions", "defer")
@@ -58,7 +59,10 @@ _SCRIPT_WRITE = re.compile(
     r"write_text\(|write_bytes\(|(?<!stdout)(?<!stderr)\.write\(|json\.dump\(|\.unlink\(|\.rename\(|\.rmdir\("
     r"|os\.(?:remove|replace|rename|unlink)\(|shutil\.(?:copy\w*|move|rmtree)\("
     r"|open\([^)]*,\s*(?:mode\s*=\s*)?['\"][rbt]*[wax+]")
-_RAW_GODOT = re.compile(r"Godot\.app/Contents/MacOS/Godot|(^|[;&|(]\s*)godot\s|(?i:\bgodot[\w.-]*\.exe)\b")
+_RAW_GODOT = re.compile(r"Godot\.app/Contents/MacOS/Godot|(^|[;&|(]\s*)godot\s")
+# Windows only: the Godot executable run as a command (Godot_v4.7.1-stable_win64.exe, C:/Godot/godot.exe).
+_RAW_GODOT_EXE = re.compile(r"(?i)(^|[;&|(]\s*)(\S*[/\\])?godot[\w.-]*\.exe\b")
+WINDOWS = sys.platform == "win32"
 # --accept-new-digests is not here: it only adds baselines for scenarios that have none.
 _ACCEPT = re.compile(r"--accept-digests|--accept-test-count|--allow-regression")
 _ACCEPT_WHAT = {"--accept-digests": "accept changed digests", "--accept-test-count": "accept a smaller test count",
@@ -78,26 +82,8 @@ FIXTURES_FILE = FIXTURES_DIR + "fixtures.json"
 # perf_thresholds.json: -1 — stricter when lower, +1 — stricter when higher. Other keys always ask.
 _THRESHOLD_DIRECTION = {"regression_pct": -1, "p99_warn_pct": -1, "floor_fps": 1}
 ALLOWLIST_FILE = "tools/log_allowlist.txt"
-# Real errors as tools/godot.py sees them (the text after "ERROR: "), most from the gate's own broken examples. In
-# the prototype mode an allowlist line that matches one of them would hide real breakage from the gate: the human
-# decides on it.
-CANARY_ERRORS = (
-    'Parse Error: Variable "count" has no static type. (Warning treated as error.)',
-    'Parse Error: The method "run()" is not present on the inferred type "Helper" (but may be present on a subtype). '
-    "(Warning treated as error.)",
-    'Parse Error: "yield" was removed in Godot 4. Use "await" instead.',
-    'Failed to load script "res://src/game.gd" with error "Parse error".',
-    "res://src/main.tscn:6 - Parse Error: [ext_resource] referenced non-existent resource at: res://src/gone.gd.",
-    "Failed loading resource: res://src/gone.gd.",
-    "Attempt to open script 'res://src/gone.gd' resulted in error 'File not found'.",
-    "Cannot call method 'get_name' on a null value.",
-    "Invalid call. Nonexistent function 'run' in base 'Node'.",
-    "Invalid access to property or key 'hp' on a base object of type 'Dictionary'.",
-    "Out of bounds get index '3' (on base: 'Array[int]')",
-    'Node not found: "Player" (relative to "/root/Main").',
-    "Assertion failed.",
-    "1 ObjectDB instance was leaked at exit (run with `--verbose` for details).",
-)
+# Bash commands that only delete: in the prototype mode deleting a gate file outside the core passes (journaled).
+_DELETERS = {"rm", "unlink"}
 
 
 def decision(kind: str, reason: str) -> dict:
@@ -188,41 +174,26 @@ def _prototype_decision(tool_name: str, tool_input: dict, path: str) -> dict:
                                 "not found or found more than once): read the file again and repeat the edit.")
     from gate_reviewer import unified_diff
     diff = unified_diff(path, current, after)
-    hidden = _allowlist_hides(current, after) if path == ALLOWLIST_FILE else ""
-    if hidden:
+    added = _allowlist_added(current, after) if path == ALLOWLIST_FILE else []
+    if added:
         if gate_is_red():
-            return _red(f"A line of {path} that may hide real errors")
+            return _red(f"A new line of {path}")
         return _human(edit_key(path, after), f"edit of {path}",
-                      f"A line of {path} may hide real errors from the gate ({hidden}). Even in the prototype mode the "
-                      "human decides; a narrow line with the exact message and a reason after \"  #\" passes at once.",
-                      diff)
+                      f"New lines of {path} hide log lines from the gate ({'; '.join(added[:3])}), and no rule tells a "
+                      "narrow line from one that hides a real error: even in the prototype mode the human decides. "
+                      "Removing lines passes at once.", diff)
     if diff:
-        journal_gate_change(f"`{path}` — prototype: passed without the reviewer", f"```diff\n{clipped(diff)}\n```")
+        journal_gate_change(f"`{path}` — prototype: passed without the reviewer", f"```diff\n{diff}\n```")
     return decision("allow", f"File {path} is part of the gate. The harness is in the prototype mode: the edit passes "
                              "without the reviewer and is journaled in docs/gate-changes.md.")
 
 
-def _allowlist_hides(current: str, after: str) -> str:
-    """Why the lines added to log_allowlist.txt could hide real errors ("" when they cannot). Parsed as
-    tools/godot.py parses them: a regex, then the reason after "  #"."""
-    old = set(current.splitlines())
-    problems = []
-    for line in (line for line in after.splitlines() if line not in old):
-        body, _sep, reason = line.partition("  #")
-        body = body.strip()
-        if not body or body.startswith("#"):
-            continue
-        try:
-            pattern = re.compile(body)
-        except re.error as error:
-            problems.append(f"«{body}» is not a valid regex: {error}")
-            continue
-        hit = next((canary for canary in CANARY_ERRORS if pattern.search(canary)), None)
-        if hit:
-            problems.append(f"«{body}» also matches the real error «{hit}»")
-        elif not reason.strip():
-            problems.append(f"«{body}» has no reason after \"  #\"")
-    return "; ".join(problems)
+def _allowlist_added(current: str, after: str) -> list[str]:
+    """The patterns log_allowlist.txt gains, parsed as tools/godot.py parses them (the text before "  #")."""
+    def patterns(text: str) -> set[str]:
+        bodies = (line.split("  #", 1)[0].strip() for line in text.splitlines())
+        return {body for body in bodies if body and not body.startswith("#")}
+    return sorted(patterns(after) - patterns(current))
 
 
 def _lowered_warnings(old_text: str, new_text: str) -> list[str]:
@@ -356,7 +327,8 @@ def check_bash(command: str, cwd: str | None = None) -> dict | None:
     if "hookspath" in command.lower() and not _HOOKS_PATH_OK.search(command):
         return decision("deny", "Changing core.hooksPath is forbidden: it switches off the gate in pre-commit. "
                                 "Only turning it on is allowed: git config core.hooksPath tools/githooks.")
-    if _RAW_GODOT.search(command) and "tools/godot.py" not in command:
+    raw_godot = _RAW_GODOT.search(command) or (WINDOWS and _RAW_GODOT_EXE.search(command))
+    if raw_godot and "tools/godot.py" not in command:
         return decision("deny", "Godot runs only through the harness (timeout, queue, log parsing): "
                                 "tools/py tools/godot.py run [--window] -- <arguments>.")
     if _APPROVALS_HOOK.search(command):
@@ -383,7 +355,7 @@ def check_bash(command: str, cwd: str | None = None) -> dict | None:
                                 "with words in the chat (\"approve N\").")
     touched = sorted({(p, removes) for target, removes in writes for p in PROTECTED if _hits(target, p)})
     if PROTOTYPE and touched and not any(is_core(p) for p, _removes in touched):
-        return _prototype_bash(command, touched)
+        return _prototype_bash(command, touched, start)
     if PROTOTYPE:
         touched = [(p, removes) for p, removes in touched if is_core(p)]
     if not touched:
@@ -400,16 +372,33 @@ def check_bash(command: str, cwd: str | None = None) -> dict | None:
                             "tightening passes at once, anything else goes to the gate reviewer.")
 
 
-def _prototype_bash(command: str, touched: list[tuple[str, bool]]) -> dict | None:
-    """The prototype mode, a Bash command on protected files outside the core: removing or restoring passes and is
-    journaled; a content write goes through Edit/Write, so its diff gets into the journal."""
+def _prototype_bash(command: str, touched: list[tuple[str, bool]], cwd: Path) -> dict | None:
+    """The prototype mode, a Bash command on protected files outside the core: a pure deletion (rm, unlink, git rm)
+    passes and is journaled. Anything else — a write, a move, a restore from git — would put content into a gate
+    file that no diff shows: it goes through Edit/Write, where the diff is journaled (or judged, for the allowlist)."""
     names = ", ".join(sorted({p for p, _removes in touched})[:3])
-    if any(removes for _p, removes in touched):
-        journal_gate_change(f"{names} — prototype: removed, moved or restored through Bash", f"```sh\n{command}\n```")
+    if all(removes for _p, removes in touched) and _only_deletes(command, cwd):
+        journal_gate_change(f"{names} — prototype: deleted through Bash", f"```sh\n{command}\n```")
         return None
-    return decision("deny", f"The command writes to {names}, part of the gate, and the diff of a Bash write is not "
-                            "visible in advance. Make the same edit with Edit or Write: in the prototype mode it passes "
-                            "at once and its diff is journaled.")
+    return decision("deny", f"The command writes, moves or restores {names}, part of the gate, and the new content is "
+                            "not visible in advance. Make the same change with Edit or Write: in the prototype mode it "
+                            "passes at once and its diff is journaled. Deleting with rm passes too.")
+
+
+def _only_deletes(command: str, cwd: Path) -> bool:
+    """Every segment of the command that touches a protected file only deletes it (rm, unlink, git rm)."""
+    for segment in _SEGMENT_SPLIT.split(command):
+        words = segment.strip().lstrip("(").split()
+        if words and words[0] == "cd":
+            if len(words) > 1 and words[1] != "-":
+                cwd = Path(os.path.realpath(cwd / os.path.expanduser(words[1].strip("'\""))))
+            continue
+        if not any(_hits(target, p) for target, _removes in write_targets(segment, cwd) for p in PROTECTED):
+            continue
+        deletes = bool(words) and (words[0] in _DELETERS or (words[0] == "git" and words[1:2] == ["rm"]))
+        if not deletes or _REDIRECT.search(segment) or _TEE.search(segment) or _SCRIPT_WRITE.search(segment):
+            return False
+    return True
 
 
 def _skips_git_hooks(command: str) -> bool:

@@ -138,8 +138,10 @@ HUMAN_ONLY = (
 
 # The core of the protection: in the prototype mode only these stay the human's (and closed while the gate is
 # red); every other protected file passes without the reviewer and is journaled. It is the protection itself
-# (guard, approvals, the reviewer's files, the hooks, the settings, the journal) and the code that decides the
-# --fast verdict (gate, godot, the linter, check_all): weakening one of them would let broken code through.
+# (guard, approvals, the reviewer's files, the hooks, the settings, the journal) and every piece of code that
+# decides a verdict: gate, godot, the linter, check_file, check_all, the harness that runs scenarios and writes
+# their digests. Weakening one of them would let broken code through. log_allowlist.txt is not here, but guard.py
+# lets only removals from it pass (an added line hides log lines from the gate).
 CORE = (
     "harness.json",
     "tools/common.py",
@@ -147,6 +149,7 @@ CORE = (
     "tools/gate.py",
     "tools/godot.py",
     "tools/lint_resources.py",
+    "tools/check_file.py",
     "tools/approvals.py",
     "tools/gate_reviewer.py",
     "tools/gate_reviewer.md",
@@ -155,6 +158,8 @@ CORE = (
     ".claude/settings.json",
     "docs/gate-changes.md",
     in_godot("harness/check_all.gd"),
+    in_godot("harness/harness.gd"),
+    in_godot("harness/harness_scenario.gd"),
 )
 
 # Godot 3 API that models still write for Godot 4. (regex, replacement hint)
@@ -307,12 +312,6 @@ GATE_CHANGES_HEADER = (
     "reads the new entries at the end of a feature (`/review` and acceptance) and before switching to production. "
     "The file is protected, the agent does not edit it. New entries go at the bottom.\n"
 )
-JOURNAL_LINES = 80
-
-
-def clipped(text: str, limit: int = JOURNAL_LINES) -> str:
-    lines = text.splitlines()
-    return "\n".join(lines[:limit]) + (f"\n… {len(lines) - limit} more lines" if len(lines) > limit else "")
 
 
 def journal_gate_change(title: str, body: str) -> None:

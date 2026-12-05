@@ -315,6 +315,9 @@ def judge_digest(label: str, key: str, digest: str, digests: dict, accept: str =
     "all" stores every digest, "new" stores only missing ones. In the prototype mode a missing or changed digest
     is accepted as well, and the change is returned for the journal."""
     known = digests.get(key)
+    if not digest:  # an empty digest would be stored and then match forever
+        return (f"{label}: the run left no digest in its state (artifacts/runs/…json) — the harness did not write the "
+                "state, so there is nothing to compare"), ""
     if known == digest:
         return "", ""
     change = f"`{key}`: {known or 'none'} → {digest}" if PROTOTYPE else ""

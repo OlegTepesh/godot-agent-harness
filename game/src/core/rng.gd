@@ -55,7 +55,7 @@ static func below(n: int) -> int:
 	return _main.below(n)
 
 
-## lo <= result <= hi.
+## lo <= result <= hi; the span hi - lo + 1 is at most 2^32 (below() draws 32 bits).
 static func range_int(lo: int, hi: int) -> int:
 	return _main.range_int(lo, hi)
 

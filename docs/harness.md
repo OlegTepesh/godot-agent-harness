@@ -27,7 +27,7 @@ Nothing here has run on Windows. What has a Windows branch, untried:
 - the venv's interpreter in `Scripts/python.exe` (`tools/py`, `tools/harness_setup.py`); setup starts the tools with Python itself, not through the shell script;
 - the self-test copies `addons/` when a symlink is not allowed;
 - `perf.py` skips the load-average warning (Windows has none);
-- `guard.py` also stops a bare `godot*.exe` in Bash.
+- `guard.py` also stops a bare `godot*.exe` run as a command (on Windows only, so macOS and Linux keep the old rule).
 
 What stays POSIX-only or unknown:
 
@@ -103,32 +103,35 @@ Both modes run the same checks: the Stop hook and `gate.py --fast` (lint, import
 | Stop hook, `gate.py --fast` | the same checks | the same checks |
 | Fewer tests | the gate accepts, journals, stays green | red; `--accept-test-count` — the human |
 | A changed or new digest (`--full`) | the gate accepts, journals, stays green | red; `--accept-digests` — the human, `--accept-new-digests` — no question |
+| A digest scenario that left no digest | red | red (1.7.2 stored the empty digest on accept, and it then matched forever) |
 | `--accept-digests`, `--accept-test-count`, `perf.py --allow-regression` | no question; the gate and `perf.py` journal what they accept | the human (the queue) |
-| An edit of a protected file outside the core | passes without the reviewer, the gate red or green; the diff is journaled | closed on red; on green the gate reviewer or the human |
+| An edit of a protected file outside the core | passes without the reviewer, the gate red or green; the whole diff is journaled | closed on red; on green the gate reviewer or the human |
 | An edit of the core | the human; closed on red | closed on red; on green the human (`HUMAN_ONLY`) or the gate reviewer |
-| A `log_allowlist.txt` line that matches a real error or has no reason | the human | the gate reviewer or the human |
-| Removing or restoring a protected file through Bash | outside the core: passes, journaled; the core: the human | the human |
+| A new line in `log_allowlist.txt` (removing a line or rewording a reason passes) | the human; closed on red | the gate reviewer or the human |
+| Deleting a protected file through Bash (`rm`, `git rm`) | outside the core: passes, journaled; the core: the human | the human |
+| Moving, restoring or overwriting one through Bash (`mv`, `cp`, `git checkout`, `>`) | outside the core: denied — the same change through Edit/Write, so its diff is journaled; the core: the human | the human (a write: through Edit/Write) |
 | A tightening (new scenario, stricter threshold, new broken example) | passes silently | passes silently |
 | Lowering strict warnings in `project.godot`, `harness.py install` | the human | the human |
 | The gate reviewer (Codex, Claude) | never called | by `gate_reviewer` |
 | The workflow (`docs/flow.md`) | `/feature` on request, else 3–5 lines of intent; test first for game rules; scenarios for the core loop and on request; `/perf-check`, `/capture`, `/review` on request | `/feature` before every big feature; checks by the kind of change; `/review` at the end of a feature |
 | The summary line | `GATE OK fast [prototype]: …` | `GATE OK fast [production]: …` |
 
-**The core** (`CORE` in `tools/common.py`) is the protection itself and the code that decides the `--fast` verdict. Weakening one of them would let broken code through, so it stays the human's in prototype:
+**The core** (`CORE` in `tools/common.py`) is the protection itself and every piece of code that decides a verdict. Weakening one of them would let broken code through, so it stays the human's in prototype:
 
 - `harness.json`, `.claude/settings.json`, `tools/githooks/`;
-- `tools/common.py`, `tools/guard.py`, `tools/gate.py`, `tools/godot.py`, `tools/lint_resources.py`, `tools/approvals.py`;
+- `tools/common.py`, `tools/guard.py`, `tools/gate.py`, `tools/godot.py`, `tools/lint_resources.py`, `tools/check_file.py`, `tools/approvals.py`;
 - the gate reviewer: `tools/gate_reviewer.py`, `tools/gate_reviewer.md`, `tools/gate_reviewer_fixtures.json`;
 - the journal `docs/gate-changes.md`;
-- `<godot_dir>/harness/check_all.gd`.
+- `<godot_dir>/harness/check_all.gd`, `harness.gd`, `harness_scenario.gd` — loading every script, running a scenario, its verdict and its digest.
 
-Outside the core, in prototype passing with a journal entry: `tools/scenarios.json`, `tools/perf_thresholds.json`, `tools/log_allowlist.txt` (except a line that would hide a real error: the guard tests every new line against a list of real error messages), `tools/gate_fixtures/`, `tools/baselines/`, `tools/check_file.py`, `tools/perf.py`, `harness.gd`, `harness_scenario.gd`, `harness_perf.gd`.
+Outside the core, in prototype passing with a journal entry: `tools/scenarios.json`, `tools/perf_thresholds.json`, `tools/gate_fixtures/`, `tools/baselines/`, `tools/perf.py`, `harness_perf.gd`, and removals from `tools/log_allowlist.txt`. A new allowlist line stays the human's: one line that `search()`es a real message (`Division by zero`, `Identifier .* not declared`, a lookahead) blinds the gate, and no rule tells it from a harmless one — a list of known errors was tried and bypassed in review.
 
 **The journal** is `docs/gate-changes.md`, in git:
 
 - a digest change is a decision on balance, so it travels with the commit that caused it and stays in the history;
 - `/review` sees the new entries in the diff, the human reads them at the end of a feature and before switching to production;
-- it is the same file where the gate reviewer journals in production, so there is one place to read.
+- it is the same file where the gate reviewer journals in production, so there is one place to read;
+- a prototype entry holds the whole diff, never cut. Like the reviewer's, it is written by the PreToolUse hook, before the edit lands: an edit that then fails still leaves its entry.
 
 `artifacts/gate/` was rejected: it is not in git, it is lost with the machine, and nobody sees it in a review. The price: in a busy prototype the file grows, one short entry per change.
 
@@ -365,7 +368,7 @@ All these files except `docs/godot47.md` are protected. An edit that only tighte
 
 The template is where the harness changes; `harness.py install` carries it into projects. Before a version:
 
-- `tools/py -m unittest discover -s tools/tests` — the tests of the harness itself: the modes (digests, test counts, protected files, the core, the allowlist canary, an unknown mode), the installer's mode, the run queue lock. Throwaway projects, no Godot, no reviewer quota; a few seconds.
+- `tools/py -m unittest discover -s tools/tests` — the tests of the harness itself: the modes (digests, test counts, protected files, the core, the allowlist, Bash deletes and restores, an unknown mode, perf regressions), production answering exactly as 1.7.2 (in the template's git history), the installer's mode, the run queue lock. Throwaway projects, no Godot, no reviewer quota; a few seconds.
 - `tools/py tools/gate.py --full` and `--self-test` in both modes (switch `mode` in the template's `harness.json` for the run).
 - After editing the reviewer's prompt or cases — `tools/py tools/gate_reviewer.py --self-test`.
 
