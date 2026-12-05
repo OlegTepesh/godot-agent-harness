@@ -42,7 +42,7 @@ What stays POSIX-only or unknown:
 
 ```
 <repo>/
-├── harness.json            # project settings: godot_dir, godot_bin, game_code_dir, rng_owner, heavy_dirs, max_commit_mb, load_scenario, gate_reviewer, human_decisions
+├── harness.json            # project settings: mode, godot_dir, godot_bin, game_code_dir, rng_owner, heavy_dirs, max_commit_mb, load_scenario, gate_reviewer, human_decisions
 ├── AGENTS.md               # rules for Claude and Codex; the harness section between the godot-harness markers (they keep the former name)
 ├── CLAUDE.md               # @AGENTS.md + @docs/flow.md + a section for Claude only
 ├── .claude/
@@ -54,13 +54,14 @@ What stays POSIX-only or unknown:
 │   ├── flow.md             # the agent's mandatory workflow
 │   ├── godot47.md          # Godot 4.7 reference and verified pitfalls
 │   ├── decisions.md        # the project's decision log
+│   ├── gate-changes.md     # the journal of gate changes that passed without the human (appears with the first one)
 │   ├── harness.md          # this file
 │   └── why-not-mcp.md
 ├── <godot_dir>/            # the Godot project (game/ by default)
 │   ├── project.godot       # autoload Harness, strict warnings, the GdUnit4 plugin
 │   ├── addons/gdUnit4/     # GdUnit4 6.2.2
 │   ├── harness/            # the in-game harness + scenarios/
-│   ├── src/core/rng.gd     # Rng — the only source of randomness
+│   ├── src/core/rng.gd     # Rng — the only source of randomness: integer SplitMix64, streams fork(id)
 │   └── tests/unit/
 └── tools/                  # the Python harness (.gdignore: Godot does not see it)
     ├── py                  # runs scripts through tools/.venv
@@ -81,10 +82,68 @@ What stays POSIX-only or unknown:
     ├── perf_thresholds.json
     ├── log_allowlist.txt   # harmless log lines, each with a reason
     ├── gate_fixtures/      # deliberately broken code for the self-test
+    ├── tests/              # tests of the harness itself (Python unittest): the modes, the installer, the lock
     └── baselines/          # digests, test counts, perf (created in the project)
 ```
 
 The service folders `artifacts/` (logs, frames, measurements) and `versions/` (snapshots) do not go into git and are marked with `.gdignore`.
+
+## Modes
+
+`"mode"` in `harness.json`: `"prototype"` or `"production"`.
+
+- A new project (`harness.py new`) starts in prototype.
+- `harness.py install` keeps a project's mode. A project without the key gets production — the gate it had — and the installer prints it: an upgrade never makes a living project's gate softer on its own.
+- Any other value is a configuration error: the gate is red (exit 3) with the reason, and every tool works as production until the human fixes the file.
+
+Both modes run the same checks: the Stop hook and `gate.py --fast` (lint, import, every script loaded, unit tests, orphan nodes), `gate.py --full` (+ all tests, scenarios, the windowed run, the self-test). The turn does not end on red in either. The difference is who accepts a change of the gate itself.
+
+| Area | prototype | production |
+|---|---|---|
+| Stop hook, `gate.py --fast` | the same checks | the same checks |
+| Fewer tests | the gate accepts, journals, stays green | red; `--accept-test-count` — the human |
+| A changed or new digest (`--full`) | the gate accepts, journals, stays green | red; `--accept-digests` — the human, `--accept-new-digests` — no question |
+| `--accept-digests`, `--accept-test-count`, `perf.py --allow-regression` | no question; the gate and `perf.py` journal what they accept | the human (the queue) |
+| An edit of a protected file outside the core | passes without the reviewer, the gate red or green; the diff is journaled | closed on red; on green the gate reviewer or the human |
+| An edit of the core | the human; closed on red | closed on red; on green the human (`HUMAN_ONLY`) or the gate reviewer |
+| A `log_allowlist.txt` line that matches a real error or has no reason | the human | the gate reviewer or the human |
+| Removing or restoring a protected file through Bash | outside the core: passes, journaled; the core: the human | the human |
+| A tightening (new scenario, stricter threshold, new broken example) | passes silently | passes silently |
+| Lowering strict warnings in `project.godot`, `harness.py install` | the human | the human |
+| The gate reviewer (Codex, Claude) | never called | by `gate_reviewer` |
+| The workflow (`docs/flow.md`) | `/feature` on request, else 3–5 lines of intent; test first for game rules; scenarios for the core loop and on request; `/perf-check`, `/capture`, `/review` on request | `/feature` before every big feature; checks by the kind of change; `/review` at the end of a feature |
+| The summary line | `GATE OK fast [prototype]: …` | `GATE OK fast [production]: …` |
+
+**The core** (`CORE` in `tools/common.py`) is the protection itself and the code that decides the `--fast` verdict. Weakening one of them would let broken code through, so it stays the human's in prototype:
+
+- `harness.json`, `.claude/settings.json`, `tools/githooks/`;
+- `tools/common.py`, `tools/guard.py`, `tools/gate.py`, `tools/godot.py`, `tools/lint_resources.py`, `tools/approvals.py`;
+- the gate reviewer: `tools/gate_reviewer.py`, `tools/gate_reviewer.md`, `tools/gate_reviewer_fixtures.json`;
+- the journal `docs/gate-changes.md`;
+- `<godot_dir>/harness/check_all.gd`.
+
+Outside the core, in prototype passing with a journal entry: `tools/scenarios.json`, `tools/perf_thresholds.json`, `tools/log_allowlist.txt` (except a line that would hide a real error: the guard tests every new line against a list of real error messages), `tools/gate_fixtures/`, `tools/baselines/`, `tools/check_file.py`, `tools/perf.py`, `harness.gd`, `harness_scenario.gd`, `harness_perf.gd`.
+
+**The journal** is `docs/gate-changes.md`, in git:
+
+- a digest change is a decision on balance, so it travels with the commit that caused it and stays in the history;
+- `/review` sees the new entries in the diff, the human reads them at the end of a feature and before switching to production;
+- it is the same file where the gate reviewer journals in production, so there is one place to read.
+
+`artifacts/gate/` was rejected: it is not in git, it is lost with the machine, and nobody sees it in a review. The price: in a busy prototype the file grows, one short entry per change.
+
+### Switching to production
+
+The human's decision: `harness.json` is the core.
+
+1. Read the prototype entries of `docs/gate-changes.md`. Put back what the prototype weakened and still matters: removed scenarios, seeds and broken examples, loosened thresholds, broad allowlist lines.
+2. Set `"mode": "production"` in `harness.json` (yourself, or approve the agent's edit).
+3. `tools/py tools/gate.py --accept-digests` — the digests of today's game become the reference (a window opens).
+4. `tools/py tools/perf.py --repeat 3 --accept` — this machine's perf baseline. If the game has its own load scenario, set it in `load_scenario` first.
+5. The gate reviewer: `"gate_reviewer": "codex"` (or `"claude"`), the CLI installed, and once `tools/py tools/gate_reviewer.py --self-test`.
+6. From then on `/feature` comes before every big feature, and `docs/flow.md` applies in full.
+
+Back to prototype — the same edit of `harness.json`, nothing more. There is no helper command: the steps are a few commands, the human runs most of them anyway, and a script that edits `harness.json` and accepts baselines would itself be the human's decision.
 
 ## Components
 
@@ -93,9 +152,9 @@ The service folders `artifacts/` (logs, frames, measurements) and `versions/` (s
 | Mode | What it does | Time* |
 |---|---|---|
 | `--fast` | linter and scenario coverage → import (only when new `class_name`s or assets appeared) → loading every script and scene in one run (`harness/check_all.gd`) → unit tests `tests/unit`. Unchanged — instantly from the cache | ~6 s |
-| `--full` | `--fast` + all tests + the scenarios of `scenarios.json` without a window, digests compared + a windowed run + the self-test | ~15 s |
+| `--full` | `--fast` + all tests + the scenarios of `scenarios.json` without a window, digests compared (in prototype a changed one is accepted and journaled) + a windowed run + the self-test | ~15 s |
 | `--self-test` | deliberately broken examples from `gate_fixtures/` in a temporary copy of the project; each must turn its stage red | ~7 s |
-| `--accept-digests`, `--accept-test-count` | accept new baselines; the human confirms | — |
+| `--accept-digests`, `--accept-test-count` | accept new baselines; the human confirms (in prototype no question) | — |
 | `--accept-new-digests` | store baselines only for scenarios that have none; a changed digest stays red. It only tightens the gate, so no question | as `--full` |
 
 \* Measured on an empty project, on an M1 Max.
@@ -103,10 +162,11 @@ The service folders `artifacts/` (logs, frames, measurements) and `versions/` (s
 Properties of the gate:
 
 - **The verdict comes from the log.** Godot exits 0 on parse errors, and `load()` of a broken script does not return `null`. So the verdict is read from the log, and every run must print a marker line.
-- **Tests.** The result comes from GdUnit4's JUnit XML. Zero tests is red. The number of tests cannot quietly drop (`tools/baselines/test_counts.json`).
+- **Tests.** The result comes from GdUnit4's JUnit XML. Zero tests is red. The number of tests cannot quietly drop (`tools/baselines/test_counts.json`): in production a drop is red, in prototype it is accepted and journaled, and the summary line says so (`11 tests (3 fewer: accepted, journaled)`).
 - **Orphan nodes.** A test that passed but left a node outside the tree is red. GdUnit only warns about such nodes (exit code 101, nothing in JUnit), so the gate reads the warning from the log and names the test.
 - **Scenario coverage.** The list comes from the files, not only from `scenarios.json`. Every file in `harness/scenarios/` must be in `scenarios.json` (`headless` or `window`), in the self-test's `failing_scenarios` or in `not_in_gate` with a reason. Otherwise the linter turns red: a scenario someone forgot to list would silently never run. A `not_in_gate` entry without a reason or without a file is red too.
-- **Exit codes:** 0 — green, 1 — red, 3 — an infrastructure failure.
+- **The mode in the summary line:** `GATE OK fast [prototype]: …`, `GATE FAIL full [production] — …`. `harness.json` is part of the fast cache's fingerprint: after a mode switch the gate runs again.
+- **Exit codes:** 0 — green, 1 — red, 3 — an infrastructure failure or an unknown `mode` in `harness.json`.
 - **History.** Every run is appended to `artifacts/gate/history.jsonl`.
 - **The Stop hook mode (`--hook=stop`).** Exit code 2 blocks the turn. After 4 identical blocks in a row the gate lets the turn go and warns the human, so the agent does not burn its limit in a loop.
 
@@ -119,7 +179,7 @@ Properties of the gate:
 | PostToolUse (Edit, Write) | `check_file.py` | The linter and `--check-only` of the edited file, about 0.5 s; with a new `class_name`, an import first |
 | Stop | `gate.py --fast --hook=stop` | Does not let the turn end while the gate is red. While it is green, shows the human the queue of waiting decisions, blocking nothing |
 
-The protected files are listed in `PROTECTED` in `tools/common.py` and repeated in `AGENTS.md`.
+The protected files are listed in `PROTECTED` in `tools/common.py` and repeated in `AGENTS.md`; the core of the prototype mode is `CORE` there. In the prototype mode the hooks treat the core as below and let the rest pass with a journal entry ("Modes").
 
 The ratchet holds a direction, not a file. An edit (Edit/Write) that only tightens the gate passes silently whatever the colour of the gate:
 
@@ -130,7 +190,7 @@ The ratchet holds a direction, not a file. An edit (Edit/Write) that only tighte
 
 ### The gate reviewer — `tools/gate_reviewer.py`
 
-An edit of a protected file that does not only tighten the gate, while the gate is green, is decided like this:
+In the production mode an edit of a protected file that does not only tighten the gate, while the gate is green, is decided like this (in prototype the reviewer is never called: "Modes"):
 
 | What is edited | Who decides |
 |---|---|
@@ -240,7 +300,7 @@ Scenarios included:
 
 | Skill | What it does |
 |---|---|
-| `/feature` | interview and spec |
+| `/feature` | interview and spec (in prototype — when the human asks) |
 | `/perf-check` | perf measurement |
 | `/capture` | capturing frames and their review |
 | `/review` | Codex reviews the diff read-only |
@@ -254,7 +314,7 @@ A new project:
 python3 /path/to/godot-agent-harness/harness.py new ~/Projects/my-game --name "My Game"
 ```
 
-The script copies the template, sets the name, creates the venv, git and the pre-commit, runs the self-test and the fast gate and makes the first commit.
+The script copies the template, sets the name, creates the venv, git and the pre-commit, runs the self-test and the fast gate and makes the first commit. The project starts in the prototype mode ("Modes").
 
 An existing project (or upgrading the harness):
 
@@ -272,14 +332,15 @@ How `install` treats the files:
 | `docs/godot47.md` | the section between the markers is replaced, the project's pitfalls below it stay. In a file without markers (harness before 1.3.1) the lines no template version ever had move to the project's pitfalls — the installer says how many |
 | `.claude/settings.json` | hooks and permissions are added to the existing ones |
 | `project.godot` | the setup adds the autoload, the strict warnings (never lowering them) and the GdUnit4 plugin |
-| `harness.json` | created with an empty `heavy_dirs`: which folders to keep out of git is your call (a new project gets `art/` and `game/assets/` by default). If the file exists, `harness_version` is updated and the keys of the new version are added with their defaults. The project's values do not change |
+| `harness.json` | created with an empty `heavy_dirs`: which folders to keep out of git is your call (a new project gets `art/` and `game/assets/` by default). If the file exists, `harness_version` is updated and the keys of the new version are added with their defaults. The project's values do not change. `mode`: kept if present; missing — `production`, and the installer prints it |
+| `Rng` and `tests/unit/test_rng.gd` | created only when the project has no `Rng`: a project's own `Rng` stays, so an upgrade changes no digest. Moving to the integer `Rng` is a manual step: copy both files from the template; every digest changes, the human accepts them |
 
 Nothing is committed — look at the diff. Old code will almost surely fail strict typing: the gate gives a list, and that is the first piece of work.
 
 After installing:
 
-1. `tools/py tools/gate.py --accept-new-digests` — the reference digests (a window opens).
-2. `tools/py tools/perf.py --repeat 3 --accept` — the perf baseline of this machine.
+1. `tools/py tools/gate.py --accept-new-digests` — the reference digests (a window opens). In prototype `gate.py --full` stores them by itself.
+2. `tools/py tools/perf.py --repeat 3 --accept` — the perf baseline of this machine. In prototype — when `/perf-check` is first needed.
 3. Fill in the header of `AGENTS.md` and the "Project invariants" section, and the project's decisions in `docs/decisions.md`.
 4. If Claude Code's global layer is overloaded (plugins, rules, hundreds of skills), copy `.claude/settings.local.example.json` to `.claude/settings.local.json` and put in your own.
 5. Restart Claude Code in the project folder so it picks up the hooks and `CLAUDE.md`. `/hooks` shows the hooks.
@@ -298,7 +359,15 @@ Re-checking the installation: `python3 tools/harness_setup.py` (it can run any n
 | A new linter rule | `tools/lint_resources.py` + a fixture in `tools/gate_fixtures/` (a rule without a fixture does not count as checked) |
 | Godot pitfalls | the project's section at the end of `docs/godot47.md`, below the markers (`install` does not touch it). A pitfall of Godot itself — also into the godot-agent-harness template |
 
-All these files except `docs/godot47.md` are protected. An edit that only tightens the gate is passed by the hook itself; only the human edits `harness.json`; the rest is decided by the gate reviewer or the human ("Gate reviewer" section).
+All these files except `docs/godot47.md` are protected. An edit that only tightens the gate is passed by the hook itself; only the human edits `harness.json`; the rest is decided by the gate reviewer or the human ("Gate reviewer" section). In prototype everything here outside the core passes with a journal entry ("Modes").
+
+## Changing the harness
+
+The template is where the harness changes; `harness.py install` carries it into projects. Before a version:
+
+- `tools/py -m unittest discover -s tools/tests` — the tests of the harness itself: the modes (digests, test counts, protected files, the core, the allowlist canary, an unknown mode), the installer's mode, the run queue lock. Throwaway projects, no Godot, no reviewer quota; a few seconds.
+- `tools/py tools/gate.py --full` and `--self-test` in both modes (switch `mode` in the template's `harness.json` for the run).
+- After editing the reviewer's prompt or cases — `tools/py tools/gate_reviewer.py --self-test`.
 
 ## What is deliberately not here
 

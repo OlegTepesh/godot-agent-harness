@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # /capture — looking at the game
 
-The main agent does not open the image: the `visual-reviewer` subagent looks at it, and only its answer reaches the main context.
+The main agent does not open the image: the `visual-reviewer` subagent looks at it, and only its answer reaches the main context. In the prototype mode it runs when the human asks.
 
 1. Pick a scenario that shows what changed (the camera is set in `setup()`). If there is none, add a scenario to `<godot_dir>/harness/scenarios/` and mark the moments you need with `mark("label")`.
 2. Run: `tools/py tools/capture.py --scenario <name> --seconds <N>` (the scenario's flags go after `--`). A window appears on top of the others for a few seconds. Another frame size — `--resolution 960x960`.

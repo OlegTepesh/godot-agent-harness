@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # /perf-check — measuring under load
 
+In the prototype mode it runs when the human asks; the first run on a machine also makes its baseline (`--accept`). `--accept --allow-regression` needs no human there, and `perf.py` journals it in `docs/gate-changes.md`.
+
 1. Make sure the gate is green: `tools/py tools/gate.py --fast`. Measuring a broken build means nothing.
 2. Run `tools/py tools/perf.py`. The default scenario is the project's load scenario from the `load_scenario` key of `harness.json`; the first line of the output names the scenario and the machine. The script opens a window for about 30 s; do not load the machine meanwhile. If the measurement decides a merge or the result is noisy, add `--repeat 3`.
 3. Go through the table and the result:

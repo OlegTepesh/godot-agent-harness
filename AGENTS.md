@@ -7,6 +7,14 @@ Project documents: <concept — PROJECT.md, graphics — …>.
 <!-- godot-harness:start — `harness.py install` updates this section; write project text above or below the markers -->
 **The workflow is `docs/flow.md`. It is mandatory for Claude Code and Codex.** How the harness works is described in `docs/harness.md`.
 
+## Mode
+
+`harness.json` → `mode`: `prototype` or `production` (`docs/harness.md`, "Modes"). The gate runs the same checks in both; the turn does not end on red in either.
+
+- **prototype:** the gate accepts fewer tests and a changed digest by itself; a protected file outside the core passes without the reviewer. Each such change is journaled in `docs/gate-changes.md`. `/feature`, `/perf-check`, `/capture`, `/review` run when the human asks; test first only for game rules.
+- **production:** every gate change is the gate reviewer's or the human's; `docs/flow.md` applies in full.
+- The mode is the human's. Fewer tests and changed digests are accepted for code thrown away on purpose, never to get past a red gate.
+
 ## Stack
 
 - Godot 4.7.1 without .NET, strict GDScript. Godot runs only through `tools/`: they hold the timeout, the queue and the log parsing.
@@ -29,6 +37,7 @@ Project documents: <concept — PROJECT.md, graphics — …>.
 | Reference digests for new scenarios only (no question) | `tools/py tools/gate.py --accept-new-digests` |
 | Decisions waiting for the human | `tools/py tools/approvals.py` |
 | Gate reviewer self-test (a few minutes, the reviewer's quota) | `tools/py tools/gate_reviewer.py --self-test` |
+| Tests of the harness itself (after changing `tools/`) | `tools/py -m unittest discover -s tools/tests` |
 
 ## Code invariants
 
@@ -36,6 +45,9 @@ The gate, the linter and the tests check them.
 
 - **Strict typing everywhere.** Warnings are raised to Error. Write `var hp: int = data["hp"]`, not `int(data["hp"])`: the second is an error.
 - **Randomness in game code only through `Rng`.** The file is set by `rng_owner` in `harness.json`. Global `randf()`, `randi()` and `randomize()` in `game_code_dir` are forbidden by the linter. Only this way does a seed reproduce a run.
+  - Rules that must replay on any machine (the sim, bots, balance) use the integer API: `Rng.below(n)`, `Rng.range_int(lo, hi)`, `Rng.chance_bp(bp)` (10000 = 100%), `Rng.pick_index(size)`, and integer math. `randf()` and the other float helpers are for looks.
+  - A system that must not shift the rules' numbers (a bot policy, cosmetics) draws from its own stream: `var bots := Rng.fork(STREAM_BOTS)`, kept in a variable.
+  - The integer API and `fork` come with the `Rng` of harness 1.8+. A project installed earlier keeps its own `Rng` until the human moves it (`docs/harness.md`, "Installation").
 - **Deterministic logic on a fixed tick.** Scenarios run with `--fixed-fps`, so the logic must not depend on real time or FPS.
 - **Every system has `debug_state() -> Dictionary`** for the harness's JSON dump.
 - **Scenes.**
@@ -70,7 +82,11 @@ These are the gate, the hooks, the baselines and the thresholds:
 - the harness core (`harness.gd`, `harness_scenario.gd`, `harness_perf.gd`, `check_all.gd`);
 - the `[debug]` section of `project.godot`.
 
-They are not weakened to get green. While the gate is red, the hook forbids editing them. While it is green, the decision goes like this:
+They are not weakened to get green, in either mode.
+
+**prototype.** Only the core stays the human's and closed while the gate is red: `harness.json`, `.claude/settings.json`, `tools/githooks/`, `tools/{common,guard,gate,godot,lint_resources,approvals}.py`, the gate reviewer's files, the journal `docs/gate-changes.md`, `check_all.gd`. A tightening passes silently, as in production. An edit of any other protected file passes at once, the gate red or green, and its diff is journaled; a Bash write to one is denied with "make the same edit with Edit or Write". A `log_allowlist.txt` line that would hide a real error, or has no reason after `  #`, goes to the human. Lowering strict warnings in `project.godot` and `harness.py install` are the human's in both modes.
+
+**production.** While the gate is red, the hook forbids editing them. While it is green, the decision goes like this:
 
 - **An edit that only tightens the gate passes without a question.** That is a new scenario or seed in `tools/scenarios.json`, a stricter threshold in `tools/perf_thresholds.json`, a new broken example in `tools/gate_fixtures/`. Baselines for new scenarios only are accepted by `gate.py --accept-new-digests`.
 - **The protection mechanism, the settings and the baselines — the human only.** That is `guard.py`, `common.py`, the reviewer and its files, `approvals.py`, `harness.json`, `.claude/settings.json`, `tools/baselines/`, the journal. Changing an existing digest is the human's too: it is a decision on balance. `harness.py install` and removing or restoring a protected file are the human's too: their diff is unknown in advance. The hook does not let a Bash write to a protected file through: the same edit is made with Edit or Write.
