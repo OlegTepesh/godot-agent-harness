@@ -113,6 +113,11 @@ PROTECTED = (
     "tools/gate_fixtures/",
     "tools/baselines/",
     "tools/githooks/",
+    # the launch chain: the hooks and pre-commit start the gate through tools/py and precommit.py, and the tests
+    # run in the GdUnit4 runner
+    "tools/py",
+    "tools/precommit.py",
+    in_godot("addons/gdUnit4/"),
     ".claude/settings.json",
     "docs/gate-changes.md",
     in_godot("harness/harness.gd"),
@@ -120,6 +125,9 @@ PROTECTED = (
     in_godot("harness/harness_perf.gd"),
     in_godot("harness/check_all.gd"),
 )
+# The gate's own state: the verdict, the caches, the history, the queue. Only the gate and the hooks write it; an
+# agent write through Edit, Write or Bash is denied in both modes.
+GATE_STATE = "artifacts/gate/"
 # Protected files the gate reviewer never judges: the protection itself (this list, the guard, the
 # reviewer, its prompt and checks, the hooks), the project settings, the measured baselines and the
 # reviewer's own journal. Otherwise the agent could switch its reviewer off through the reviewer.
@@ -138,13 +146,16 @@ HUMAN_ONLY = (
 
 # The core of the protection: in the prototype mode only these stay the human's (and closed while the gate is
 # red); every other protected file passes without the reviewer and is journaled. It is the protection itself
-# (guard, approvals, the reviewer's files, the hooks, the settings, the journal) and every piece of code that
-# decides a verdict: gate, godot, the linter, check_file, check_all, the harness that runs scenarios and writes
-# their digests. Weakening one of them would let broken code through. log_allowlist.txt is not here, but guard.py
-# lets only removals from it pass (an added line hides log lines from the gate).
+# (guard, approvals, the reviewer's files, the hooks, the settings, the journal), the launch chain (tools/py,
+# precommit, the GdUnit4 runner), every Python script in tools/ (is_core: the gate and the hooks run them, and a
+# new tools/json.py would shadow a module they import) and the in-game code that decides a verdict (check_all,
+# the harness that runs scenarios and writes their digests). log_allowlist.txt is not here, but guard.py lets
+# only removals from it pass (an added line hides log lines from the gate).
 CORE = (
     "harness.json",
-    "tools/common.py",
+    "tools/py",
+    "tools/precommit.py",
+    "tools/common.py",  # these and every other tools/*.py: is_core()
     "tools/guard.py",
     "tools/gate.py",
     "tools/godot.py",
@@ -157,10 +168,12 @@ CORE = (
     "tools/githooks/",
     ".claude/settings.json",
     "docs/gate-changes.md",
+    in_godot("addons/gdUnit4/"),
     in_godot("harness/check_all.gd"),
     in_godot("harness/harness.gd"),
     in_godot("harness/harness_scenario.gd"),
 )
+_TOOLS_SCRIPT = re.compile(r"tools/[^/]+\.py")
 
 # Godot 3 API that models still write for Godot 4. (regex, replacement hint)
 GODOT3_TOKENS: tuple[tuple[str, str], ...] = (
@@ -262,7 +275,8 @@ def is_human_only(relpath: str) -> bool:
 
 
 def is_core(relpath: str) -> bool:
-    return _listed(relpath, CORE)
+    """CORE, plus every Python script directly in tools/, existing or new."""
+    return _listed(relpath, CORE) or bool(_TOOLS_SCRIPT.fullmatch(relpath))
 
 
 def code_only(line: str) -> str:
@@ -315,11 +329,13 @@ GATE_CHANGES_HEADER = (
 
 
 def journal_gate_change(title: str, body: str) -> None:
-    """Append an entry to docs/gate-changes.md: "## <time> — <title>" and the body."""
+    """Append an entry to docs/gate-changes.md: "## <time> — <title>" and the body. One append in one write, so
+    entries of two writers do not overwrite each other. Raises OSError when the journal cannot be written: the
+    caller then does not accept the change (an accepted change is never unaudited)."""
     entry = f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M')} — {title}\n\n{body.strip()}\n"
     GATE_CHANGES.parent.mkdir(parents=True, exist_ok=True)
-    text = GATE_CHANGES.read_text(encoding="utf-8") if GATE_CHANGES.exists() else GATE_CHANGES_HEADER
-    GATE_CHANGES.write_text(text.rstrip("\n") + "\n" + entry, encoding="utf-8")
+    with open(GATE_CHANGES, "a", encoding="utf-8") as journal:
+        journal.write((GATE_CHANGES_HEADER if journal.tell() == 0 else "") + entry)
 
 
 mark_godot_ignored(ARTIFACTS)

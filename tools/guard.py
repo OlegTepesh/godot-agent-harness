@@ -16,6 +16,10 @@ against Godot 3 API.
   restoring one, harness.py install of this repository and baseline/test-count accepts (except
   --accept-new-digests, which only adds baselines) are the human's decision. Paths are resolved against the
   command's working directory and its `cd`s: another repository's tools/gate.py is not this gate.
+- Paths resolve through symlinks (Edit/Write and Bash alike), and a Bash command on a directory touches every
+  protected file inside it (mv tools x, rm -rf .claude, git checkout .). project.godot through Bash is judged like
+  a protected file: its diff is not visible there. The gate's own state (artifacts/gate/) is written by the gate
+  and the hooks only.
 
 The human's decision does not stop the work (harness.json "human_decisions": "defer", the default): the
 action is denied and queued (tools/approvals.py), the agent goes on, and the human answers at the end of the
@@ -36,13 +40,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from approvals import HOOK_ONLY, command_key, consume, defer, edit_key
-from common import (CONFIG, PROTECTED, PROTOTYPE, ROOT, gate_is_red, godot3_issues, in_godot, is_core, is_human_only,
-                    is_protected, journal_gate_change, rel)
+from common import (CONFIG, CORE, GATE_STATE, PROTECTED, PROTOTYPE, ROOT, gate_is_red, godot3_issues, in_godot,
+                    is_core, is_human_only, is_protected, journal_gate_change, rel)
 
 PROJECT_FILE = in_godot("project.godot")
 HUMAN_DECISIONS: str = CONFIG.get("human_decisions", "defer")
@@ -84,6 +89,7 @@ _THRESHOLD_DIRECTION = {"regression_pct": -1, "p99_warn_pct": -1, "floor_fps": 1
 ALLOWLIST_FILE = "tools/log_allowlist.txt"
 # Bash commands that only delete: in the prototype mode deleting a gate file outside the core passes (journaled).
 _DELETERS = {"rm", "unlink"}
+DELETED_CONTENT_LINES = 200
 
 
 def decision(kind: str, reason: str) -> dict:
@@ -183,7 +189,11 @@ def _prototype_decision(tool_name: str, tool_input: dict, path: str) -> dict:
                       "narrow line from one that hides a real error: even in the prototype mode the human decides. "
                       "Removing lines passes at once.", diff)
     if diff:
-        journal_gate_change(f"`{path}` — prototype: passed without the reviewer", f"```diff\n{diff}\n```")
+        try:
+            journal_gate_change(f"`{path}` — prototype: passed without the reviewer", f"```diff\n{diff}\n```")
+        except OSError as error:
+            return decision("deny", f"File {path} is part of the gate, and its edit cannot be journaled in "
+                                    f"docs/gate-changes.md ({error}). An unjournaled gate change does not pass.")
     return decision("allow", f"File {path} is part of the gate. The harness is in the prototype mode: the edit passes "
                              "without the reviewer and is journaled in docs/gate-changes.md.")
 
@@ -289,15 +299,31 @@ def _new_texts(tool_input: dict) -> list[str]:
     return [t for t in texts if isinstance(t, str)]
 
 
+def _guarded(path: str) -> bool:
+    """A file the hook judges: protected in both modes, the core in prototype, project.godot, the gate's state."""
+    return (is_protected(path) or (PROTOTYPE and is_core(path)) or path == PROJECT_FILE
+            or path.startswith(GATE_STATE))
+
+
+def _effective_path(raw_path: str) -> str:
+    """The repository path an Edit/Write lands on: through a symlink it is the target. When either the name or the
+    target is guarded, the guarded one is judged."""
+    named, real = rel(raw_path), rel(os.path.realpath(raw_path))
+    return real if _guarded(real) or not _guarded(named) else named
+
+
 def check_file_edit(tool_name: str, tool_input: dict) -> dict | None:
     raw_path = tool_input.get("file_path", "")
     if not raw_path:
         return None
-    path = rel(raw_path)
+    path = _effective_path(raw_path)
     if path in HOOK_ONLY:
         return decision("deny", f"Only the hooks write {path}: the queue — guard.py, approvals — the hook of the "
                                 "human's messages. The human takes a waiting decision with words in the chat.")
-    if is_protected(path):
+    if path.startswith(GATE_STATE):
+        return decision("deny", f"{path} is the gate's own state (the verdict, the caches, the history): only the gate "
+                                "writes it. Run the gate instead: tools/py tools/gate.py --fast.")
+    if is_protected(path) or (PROTOTYPE and is_core(path)):
         if _only_tightens(tool_name, tool_input, path):
             return None
         return _reviewed_decision(tool_name, tool_input, path)
@@ -353,11 +379,16 @@ def check_bash(command: str, cwd: str | None = None) -> dict | None:
     if hooks_only:
         return decision("deny", f"Only the hooks write {', '.join(hooks_only)}. The human takes a waiting decision "
                                 "with words in the chat (\"approve N\").")
-    touched = sorted({(p, removes) for target, removes in writes for p in PROTECTED if _hits(target, p)})
-    if PROTOTYPE and touched and not any(is_core(p) for p, _removes in touched):
-        return _prototype_bash(command, touched, start)
+    if any(target not in (".", "") and _hits(target, GATE_STATE) for target, _removes in writes):
+        return decision("deny", f"The command writes to {GATE_STATE} — the gate's own state (the verdict, the caches, "
+                                "the history, the queue). Only the gate and the hooks write it.")
+    names_here = PROTECTED + (PROJECT_FILE,) + (CORE if PROTOTYPE else ())
+    touched = sorted({(p, removes) for target, removes in writes for p in names_here if _hits(target, p)}
+                     | {(target, removes) for target, removes in writes if PROTOTYPE and is_core(target)})
+    if PROTOTYPE and touched and not any(_core_like(p) for p, _removes in touched):
+        return _prototype_bash(command, touched, writes, start)
     if PROTOTYPE:
-        touched = [(p, removes) for p, removes in touched if is_core(p)]
+        touched = [(p, removes) for p, removes in touched if _core_like(p)]
     if not touched:
         return None
     names = ", ".join(sorted({p for p, _removes in touched})[:3])
@@ -367,22 +398,61 @@ def check_bash(command: str, cwd: str | None = None) -> dict | None:
         return _human(command_key(command), f"a command removes, moves or restores {names}",
                       f"The command removes, moves or restores a protected file ({names}) — the human decides.",
                       command)
+    if all(p == PROJECT_FILE for p, _removes in touched):
+        return decision("deny", f"The command writes to {PROJECT_FILE}, and the diff of a Bash write is not visible in "
+                                "advance. Make the same edit with Edit or Write: the hook checks the strict warnings by "
+                                "its diff.")
     return decision("deny", f"The command writes to {names}, part of the gate, and the diff of a Bash write is not "
                             "visible in advance. Make the same edit with Edit or Write: the hook judges it by its diff — a "
                             "tightening passes at once, anything else goes to the gate reviewer.")
 
 
-def _prototype_bash(command: str, touched: list[tuple[str, bool]], cwd: Path) -> dict | None:
+def _core_like(path: str) -> bool:
+    """The core, or project.godot: in the prototype mode Bash on them is judged as in production."""
+    return is_core(path) or path == PROJECT_FILE
+
+
+def _prototype_bash(command: str, touched: list[tuple[str, bool]], writes: list[tuple[str, bool]],
+                    cwd: Path) -> dict | None:
     """The prototype mode, a Bash command on protected files outside the core: a pure deletion (rm, unlink, git rm)
-    passes and is journaled. Anything else — a write, a move, a restore from git — would put content into a gate
-    file that no diff shows: it goes through Edit/Write, where the diff is journaled (or judged, for the allowlist)."""
+    passes and is journaled with a way to get each file back. Anything else — a write, a move, a restore from git —
+    would put content into a gate file that no diff shows: it goes through Edit/Write, where the diff is journaled
+    (or judged, for the allowlist)."""
     names = ", ".join(sorted({p for p, _removes in touched})[:3])
     if all(removes for _p, removes in touched) and _only_deletes(command, cwd):
-        journal_gate_change(f"{names} — prototype: deleted through Bash", f"```sh\n{command}\n```")
+        deleted = sorted({target for target, _removes in writes if any(_hits(target, p) for p in PROTECTED)})
+        body = f"```sh\n{command}\n```\n\n" + "\n\n".join(_recoverable(target) for target in deleted)
+        try:
+            journal_gate_change(f"{names} — prototype: deleted through Bash", body)
+        except OSError as error:
+            return decision("deny", f"Deleting {names} cannot be journaled in docs/gate-changes.md ({error}). An "
+                                    "unjournaled gate change does not pass.")
         return None
     return decision("deny", f"The command writes, moves or restores {names}, part of the gate, and the new content is "
                             "not visible in advance. Make the same change with Edit or Write: in the prototype mode it "
                             "passes at once and its diff is journaled. Deleting with rm passes too.")
+
+
+def _recoverable(target: str) -> str:
+    """How to get a deleted gate file back: its git object when HEAD has it, otherwise its content."""
+    try:
+        found = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", f"HEAD:{target}"],
+                               capture_output=True, text=True, timeout=10)
+        if found.returncode == 0 and found.stdout.strip():
+            return f"`{target}`: git object {found.stdout.strip()} (`git show {found.stdout.strip()}`)."
+    except (OSError, subprocess.SubprocessError):
+        pass
+    path = ROOT / target
+    if path.is_dir():
+        inside = sorted(p.relative_to(ROOT).as_posix() for p in path.rglob("*") if p.is_file())
+        return f"`{target}`: a directory not in git, {len(inside)} files: " + ", ".join(inside[:20])
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return f"`{target}`: not in git and not on disk."
+    shown = "\n".join(lines[:DELETED_CONTENT_LINES])
+    more = f"\n… {len(lines) - DELETED_CONTENT_LINES} more lines" if len(lines) > DELETED_CONTENT_LINES else ""
+    return f"`{target}`: not in git, its content:\n\n```\n{shown}{more}\n```"
 
 
 def _only_deletes(command: str, cwd: Path) -> bool:
@@ -434,9 +504,13 @@ def _install_hits_root(match: re.Match, cwd: Path) -> bool:
 
 
 def _hits(target: str, protected: str) -> bool:
-    if protected.endswith("/"):
-        return target.startswith(protected) or target == protected.rstrip("/")
-    return target == protected
+    """The target is the protected path, lies inside a protected directory, or is a directory that holds it."""
+    bare = protected.rstrip("/")
+    if target in (".", ""):  # the repository root holds everything (git checkout ., git stash)
+        return True
+    if protected.endswith("/") and target.startswith(protected):
+        return True
+    return target == bare or bare.startswith(target.rstrip("/") + "/")
 
 
 def write_targets(command: str, cwd: Path = ROOT) -> list[tuple[str, bool]]:
@@ -444,7 +518,7 @@ def write_targets(command: str, cwd: Path = ROOT) -> list[tuple[str, bool]]:
     the working directory, following `cd`. Heuristic; git pre-commit backs it up."""
     targets: list[tuple[str, bool]] = []
     script_writes = bool(_SCRIPT_WRITE.search(command))
-    watched = tuple(p.rstrip("/") for p in PROTECTED) + HOOK_ONLY
+    watched = tuple(p.rstrip("/") for p in PROTECTED) + HOOK_ONLY + (GATE_STATE.rstrip("/"), PROJECT_FILE)
     for segment in _SEGMENT_SPLIT.split(command):
         words = segment.strip().lstrip("(").split()
         if words and words[0] == "cd":
@@ -465,10 +539,12 @@ def write_targets(command: str, cwd: Path = ROOT) -> list[tuple[str, bool]]:
             elif head == "git" and len(words) > 1 and words[1] in _GIT_MUTATORS:
                 found += [(a, True) for a in args[1:] or ["."]]
         if script_writes:
-            # a script names its files in strings: every watched path the segment mentions, as a whole word
+            # a script names its files in strings: every watched path the segment mentions, as a whole word — but
+            # not the command being run (tools/py -c "…" runs tools/py, it does not write it)
+            head_end = len(segment) - len(segment.lstrip()) + (len(words[0]) if words else 0)
             for name in watched:
                 found += [(m.group(0), False) for m in re.finditer(r"[\w.~/$-]*" + re.escape(name) + r"[\w./-]*",
-                                                                     segment)]
+                                                                     segment) if m.start() >= head_end]
         targets += [(_resolve(t, cwd), removes) for t, removes in found]
     return targets
 
