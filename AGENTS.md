@@ -9,7 +9,7 @@ Project documents: <concept — PROJECT.md, graphics — …>.
 
 ## Mode
 
-`harness.json` → `mode`: `prototype` or `production` (`docs/harness.md`, "Modes"). The gate runs the same checks in both; the turn does not end on red in either.
+`harness.json` → `mode`: `prototype` or `production` (`docs/harness.md`, "Modes"). The gate runs the same checks in both; in both the Stop hook keeps the turn open while the gate is red, and after 4 identical blocks in a row it lets the turn go with a warning to the human.
 
 - **prototype:** the gate accepts fewer tests and a changed digest by itself; a protected file outside the core passes without the reviewer. Each such change is journaled in `docs/gate-changes.md`. `/feature`, `/perf-check`, `/capture`, `/review` run when the human asks; test first only for game rules.
 - **production:** every gate change is the gate reviewer's or the human's; `docs/flow.md` applies in full.
@@ -77,14 +77,17 @@ These are the gate, the hooks, the baselines and the thresholds:
 - `tools/scenarios.json`, `tools/perf_thresholds.json`, `tools/log_allowlist.txt`;
 - the gate reviewer's prompt and self-test: `tools/gate_reviewer.md`, `tools/gate_reviewer_fixtures.json`;
 - the folders `tools/gate_fixtures/`, `tools/baselines/`, `tools/githooks/`;
+- the launch chain: `tools/py`, `tools/precommit.py`, the GdUnit4 runner `<godot_dir>/addons/gdUnit4/`;
 - `.claude/settings.json`;
 - the journal `docs/gate-changes.md`;
 - the harness core (`harness.gd`, `harness_scenario.gd`, `harness_perf.gd`, `check_all.gd`);
-- the `[debug]` section of `project.godot`.
+- the `[debug]` section of `project.godot` (through Bash `project.godot` is judged like a protected file: make the edit with Edit or Write).
+
+In both modes the hook resolves symlinks, treats a Bash command on a directory as touching every protected file inside it (`mv tools x`, `rm -rf .claude`, `git checkout .`), and denies any agent write to `artifacts/gate/` — the gate's own verdict, caches, history and queue.
 
 They are not weakened to get green, in either mode.
 
-**prototype.** Only the core stays the human's and closed while the gate is red: `harness.json`, `.claude/settings.json`, `tools/githooks/`, `tools/{common,guard,gate,godot,lint_resources,check_file,approvals}.py`, the gate reviewer's files, the journal `docs/gate-changes.md`, `check_all.gd`, `harness.gd`, `harness_scenario.gd`. A tightening passes silently, as in production. An edit of any other protected file passes at once, the gate red or green, and its whole diff is journaled. Through Bash such a file can only be deleted (`rm`, `git rm`, journaled); a write, a move or a restore from git is denied with "make the same change with Edit or Write". A new line in `log_allowlist.txt` goes to the human; removing one passes. Lowering strict warnings in `project.godot` and `harness.py install` are the human's in both modes.
+**prototype.** Only the core stays the human's and closed while the gate is red: `harness.json`, `.claude/settings.json`, `tools/githooks/`, `tools/py`, every Python script in `tools/` (existing or new), the gate reviewer's files, the GdUnit4 runner (`addons/gdUnit4/`), the journal `docs/gate-changes.md`, `check_all.gd`, `harness.gd`, `harness_scenario.gd`. A tightening passes silently, as in production. An edit of any other protected file passes at once, the gate red or green, and its whole diff is journaled. Through Bash such a file can only be deleted (`rm`, `git rm`, journaled); a write, a move or a restore from git is denied with "make the same change with Edit or Write". A new line in `log_allowlist.txt` goes to the human; removing one passes. Lowering strict warnings in `project.godot` and `harness.py install` are the human's in both modes.
 
 **production.** While the gate is red, the hook forbids editing them. While it is green, the decision goes like this:
 

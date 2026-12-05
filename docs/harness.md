@@ -31,6 +31,8 @@ Nothing here has run on Windows. What has a Windows branch, untried:
 
 What stays POSIX-only or unknown:
 
+- a timeout kills Godot's tree with `taskkill /T`; if that fails, Godot's children may survive and hold the next run's queue (there is no Job Object). The log then says so, and keeps the output read before the kill;
+
 - the hooks of `.claude/settings.json`, `tools/py` and `tools/githooks/pre-commit` are shell: they need Git Bash (Claude Code on Windows runs hooks through it; Git for Windows runs hooks in its `sh`). From cmd or PowerShell call `python tools/gate.py …` directly;
 - the Bash guard parses POSIX shell and `/` paths: `C:\…` paths and PowerShell syntax are not recognised, so the heuristic protection from Bash is weaker there (the pre-commit gate stays);
 - `snapshot.py` stores read-only files and hard links: NTFS supports both, deleting a read-only file there needs its attribute cleared — untried;
@@ -96,17 +98,20 @@ The service folders `artifacts/` (logs, frames, measurements) and `versions/` (s
 - `harness.py install` keeps a project's mode. A project without the key gets production — the gate it had — and the installer prints it: an upgrade never makes a living project's gate softer on its own.
 - Any other value is a configuration error: the gate is red (exit 3) with the reason, and every tool works as production until the human fixes the file.
 
-Both modes run the same checks: the Stop hook and `gate.py --fast` (lint, import, every script loaded, unit tests, orphan nodes), `gate.py --full` (+ all tests, scenarios, the windowed run, the self-test). The turn does not end on red in either. The difference is who accepts a change of the gate itself.
+Both modes run the same checks: the Stop hook and `gate.py --fast` (lint, import, every script loaded, unit tests, orphan nodes), `gate.py --full` (+ all tests, scenarios, the windowed run, the self-test). In both the Stop hook keeps the turn open on red and lets it go after 4 identical blocks with a warning to the human. The difference is who accepts a change of the gate itself.
 
 | Area | prototype | production |
 |---|---|---|
 | Stop hook, `gate.py --fast` | the same checks | the same checks |
-| Fewer tests | the gate accepts, journals, stays green | red; `--accept-test-count` — the human |
+| Fewer tests | the gate accepts, journals, stays green; a suite that failed or did not run keeps its count | red; `--accept-test-count` — the human: a suite that passed takes its new count, a failed or unrun one keeps the old |
 | A changed or new digest (`--full`) | the gate accepts, journals, stays green | red; `--accept-digests` — the human, `--accept-new-digests` — no question |
 | A digest scenario that left no digest | red | red (1.7.2 stored the empty digest on accept, and it then matched forever) |
 | `--accept-digests`, `--accept-test-count`, `perf.py --allow-regression` | no question; the gate and `perf.py` journal what they accept | the human (the queue) |
 | An edit of a protected file outside the core | passes without the reviewer, the gate red or green; the whole diff is journaled | closed on red; on green the gate reviewer or the human |
 | An edit of the core | the human; closed on red | closed on red; on green the human (`HUMAN_ONLY`) or the gate reviewer |
+| A symlink to a protected file, a Bash command on a directory that holds one | judged as the protected file itself | judged as the protected file itself |
+| An agent write to `artifacts/gate/` (verdict, caches, history, queue) | denied | denied |
+| `project.godot` through Bash | the human (or Edit/Write for a write) | the human (or Edit/Write for a write) |
 | A new line in `log_allowlist.txt` (removing a line or rewording a reason passes) | the human; closed on red | the gate reviewer or the human |
 | Deleting a protected file through Bash (`rm`, `git rm`) | outside the core: passes, journaled; the core: the human | the human |
 | Moving, restoring or overwriting one through Bash (`mv`, `cp`, `git checkout`, `>`) | outside the core: denied — the same change through Edit/Write, so its diff is journaled; the core: the human | the human (a write: through Edit/Write) |
@@ -119,19 +124,21 @@ Both modes run the same checks: the Stop hook and `gate.py --fast` (lint, import
 **The core** (`CORE` in `tools/common.py`) is the protection itself and every piece of code that decides a verdict. Weakening one of them would let broken code through, so it stays the human's in prototype:
 
 - `harness.json`, `.claude/settings.json`, `tools/githooks/`;
-- `tools/common.py`, `tools/guard.py`, `tools/gate.py`, `tools/godot.py`, `tools/lint_resources.py`, `tools/check_file.py`, `tools/approvals.py`;
+- the launch chain: `tools/py`, `tools/precommit.py`, the GdUnit4 runner `<godot_dir>/addons/gdUnit4/`;
+- every Python script directly in `tools/`, existing or new: `common`, `guard`, `gate`, `godot`, `lint_resources`, `check_file`, `approvals`, `perf`, `capture`, `snapshot`, `harness_setup`… The gate and the hooks run them, and a new `tools/json.py` would shadow a module they import;
 - the gate reviewer: `tools/gate_reviewer.py`, `tools/gate_reviewer.md`, `tools/gate_reviewer_fixtures.json`;
 - the journal `docs/gate-changes.md`;
 - `<godot_dir>/harness/check_all.gd`, `harness.gd`, `harness_scenario.gd` — loading every script, running a scenario, its verdict and its digest.
 
-Outside the core, in prototype passing with a journal entry: `tools/scenarios.json`, `tools/perf_thresholds.json`, `tools/gate_fixtures/`, `tools/baselines/`, `tools/perf.py`, `harness_perf.gd`, and removals from `tools/log_allowlist.txt`. A new allowlist line stays the human's: one line that `search()`es a real message (`Division by zero`, `Identifier .* not declared`, a lookahead) blinds the gate, and no rule tells it from a harmless one — a list of known errors was tried and bypassed in review.
+Outside the core, in prototype passing with a journal entry: `tools/scenarios.json`, `tools/perf_thresholds.json`, `tools/gate_fixtures/`, `tools/baselines/`, `harness_perf.gd`, and removals from `tools/log_allowlist.txt`. A Bash deletion of one is journaled with its git object id (`git show <id>` brings it back) or, for a file not in git, its content. A new allowlist line stays the human's: one line that `search()`es a real message (`Division by zero`, `Identifier .* not declared`, a lookahead) blinds the gate, and no rule tells it from a harmless one — a list of known errors was tried and bypassed in review.
 
 **The journal** is `docs/gate-changes.md`, in git:
 
 - a digest change is a decision on balance, so it travels with the commit that caused it and stays in the history;
 - `/review` sees the new entries in the diff, the human reads them at the end of a feature and before switching to production;
 - it is the same file where the gate reviewer journals in production, so there is one place to read;
-- a prototype entry holds the whole diff, never cut. Like the reviewer's, it is written by the PreToolUse hook, before the edit lands: an edit that then fails still leaves its entry.
+- a prototype entry holds the whole diff, never cut. Like the reviewer's, it is written by the PreToolUse hook, before the edit lands: an edit that then fails still leaves its entry;
+- an entry is one append, written before the new baseline: if the journal cannot be written, the change is not accepted (the step turns red, the edit is denied).
 
 `artifacts/gate/` was rejected: it is not in git, it is lost with the machine, and nobody sees it in a review. The price: in a busy prototype the file grows, one short entry per change.
 
@@ -146,7 +153,9 @@ The human's decision: `harness.json` is the core.
 5. The gate reviewer: `"gate_reviewer": "codex"` (or `"claude"`), the CLI installed, and once `tools/py tools/gate_reviewer.py --self-test`.
 6. From then on `/feature` comes before every big feature, and `docs/flow.md` applies in full.
 
-Back to prototype — the same edit of `harness.json`, nothing more. There is no helper command: the steps are a few commands, the human runs most of them anyway, and a script that edits `harness.json` and accepts baselines would itself be the human's decision.
+Back to prototype — the same edit of `harness.json`, nothing more.
+
+**What the hook cannot see.** The protection from Bash reads the command, not what it will do: a script the agent writes and then runs (`python3 my_tool.py`) can still write a gate file. The git pre-commit gate stands behind it, and every tools/*.py, new ones included, is the core in prototype; in production a new `tools/*.py` is not protected, as in 1.7.2. There is no helper command: the steps are a few commands, the human runs most of them anyway, and a script that edits `harness.json` and accepts baselines would itself be the human's decision.
 
 ## Components
 

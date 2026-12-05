@@ -6,7 +6,7 @@ The paths below are for the default settings: the Godot project is in `game/`, t
 
 ## 0. The mode
 
-`harness.json` → `mode`: `prototype` or `production`. The gate runs the same checks in both, and in both the turn does not end on red. The mode changes the work around the gate and who accepts a change of the gate itself:
+`harness.json` → `mode`: `prototype` or `production`. The gate runs the same checks in both; in both the Stop hook keeps the turn open while the gate is red, and after 4 identical blocks in a row it lets the turn go with a warning to the human. The mode changes the work around the gate and who accepts a change of the gate itself:
 
 | | prototype | production |
 |---|---|---|
@@ -49,7 +49,7 @@ The mode is the human's: switching it is an edit of `harness.json` (`docs/harnes
 
 ## 4. End of the turn
 
-- The Stop hook runs `tools/gate.py --fast`. While the gate is red, the turn does not end.
+- The Stop hook runs `tools/gate.py --fast`. While the gate is red, the turn does not end; after 4 identical blocks in a row the hook lets it go and warns the human — then say plainly what you could not fix.
 - Do not say "done" before you see `GATE OK`. Quote the gate's summary line in the report (it names the mode: `GATE OK fast [prototype]: …`).
 - Report honestly: what was checked and how, what was not.
 - In prototype, name the gate changes accepted this turn: the new entries of `docs/gate-changes.md` (fewer tests, changed digests, edited gate files) and why.

@@ -38,7 +38,7 @@ The lock keeps broken code out. The workflow makes the agent build the right thi
 1. **Plan the feature before the code.** In production `/feature` makes the agent interview you, 2–4 questions at a time with a recommendation: the rules and the numbers, the edge cases, what the player sees, what touches other systems, what is out of scope. The answer is `docs/specs/<feature>.md` with acceptance criteria, the tests and a scenario. The code is written in a fresh session from that spec, so nothing is guessed halfway. A prototype skips the interview unless you ask: 3–5 lines of intent are enough.
 2. **Game rules test-first.** Damage, drops, progression, the economy — any formula starts as a GdUnit4 test that the agent shows red, and only then implements.
 3. **Prove it in the running game.** A whole system — spawning, combat, pickup, screen transitions — gets a harness scenario that must prove it worked: someone was killed, something was picked up, the character moved. "No errors" is not proof. Scenarios can drive the game the way a player does: in the game it was proven on, bots steer with eight WASD directions and a reaction time.
-4. **Balance under control.** The logic runs on a fixed tick and all randomness goes through one seeded `Rng` — an integer SplitMix64 with independent streams: one seed gives one run and its digest, the numbers do not depend on the Godot version, and bots never shift the rules' numbers. When balance changes, the digest changes: in production accepting it is your decision, in a prototype the gate accepts it and writes it down.
+4. **Balance under control.** The logic runs on a fixed tick and all randomness goes through one seeded `Rng` — an integer SplitMix64 with independent streams: one seed gives one run and its digest, the numbers are not the engine's (verified on macOS arm64 only), and bots never shift the rules' numbers. When balance changes, the digest changes: in production accepting it is your decision, in a prototype the gate accepts it and writes it down.
 5. **Hold the frame rate as the game grows.** A change that touches load — mass objects, spawning, physics, rendering, shaders — runs `/perf-check`: load in steps (say 300 and 1000 enemies), p95/p99, stalls, time per system, against this machine's baseline. A regression is red before it is merged.
 6. **Look at the game.** A visible change runs `/capture`: deterministic frames on a contact sheet, reviewed by a subagent against a brief that names what a problem could pass for — a T-pose instead of an animation, the default pink material, everything in one point. Taste stays with you.
 7. **Do not repeat mistakes.** A reference of Godot 4.4–4.7 pitfalls verified on a live engine, a decision log with what was rejected and why, and a rule: a mistake fixed twice is turned into a linter or hook rule proposed to you, not a line in a prompt.
@@ -102,7 +102,7 @@ It is proven on a real game: a survivors-like with a horde of up to 1000 enemies
 
 ## Prototype and production
 
-`"mode"` in `harness.json`. The checks are the same in both modes, and in both the agent cannot say "done" on red. What changes is the ceremony around them:
+`"mode"` in `harness.json`. The checks are the same in both modes; in both the Stop hook keeps the turn open on red (after 4 identical blocks it lets go and warns you). What changes is the ceremony around them:
 
 | | prototype | production |
 |---|---|---|
@@ -110,7 +110,7 @@ It is proven on a real game: a survivors-like with a horde of up to 1000 enemies
 | Fewer tests, a changed scenario digest | the gate accepts them and journals each in `docs/gate-changes.md` | red until you accept |
 | Edits of gate files (scenarios, thresholds, broken examples, baselines…) | pass at once, the whole diff journaled | the gate reviewer (Codex) or you |
 | A new line in the log allowlist | you | the gate reviewer (Codex) or you |
-| The core of the protection (guard, gate, linter, the scenario harness, hooks, settings, `harness.json`, the journal) | you; closed while the gate is red | the protection, settings and journal — you, the gate's code — the reviewer or you; closed while the gate is red |
+| The core of the protection (every `tools/*.py`, `tools/py`, the GdUnit4 runner, the scenario harness, hooks, settings, `harness.json`, the journal) | you; closed while the gate is red | the protection, settings and journal — you, the gate's code — the reviewer or you; closed while the gate is red |
 | `/perf-check`, `/capture`, `/review` | when you ask | by the kind of change |
 | The summary line | `GATE OK fast [prototype]: …` | `GATE OK fast [production]: …` |
 
